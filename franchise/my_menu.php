@@ -1,4 +1,6 @@
 <?php
+ob_start();
+
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
@@ -26,7 +28,7 @@ $upload_dir = __DIR__ . '/../uploads/menu/';
 $upload_url = '../uploads/menu/';
 
 if (!is_dir($upload_dir)) {
-    mkdir($upload_dir, 0775, true);
+    @mkdir($upload_dir, 0777, true);
 }
 
 $error = '';
@@ -58,9 +60,11 @@ if (isset($_GET['delete'])) {
         ");
         $stmt->execute([$delete_id, $franchise['id']]);
 
-        if (!empty($item['image']) &&
-            is_file($upload_dir . basename($item['image']))) {
-            unlink($upload_dir . basename($item['image']));
+        if (!empty($item['image'])) {
+            $old_path = $upload_dir . basename($item['image']);
+            if (is_file($old_path)) {
+                @unlink($old_path);
+            }
         }
     }
 
@@ -88,31 +92,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $price = trim($_POST['price'] ?? '');
     $description = trim($_POST['description'] ?? '');
     $available = isset($_POST['available']) ? 1 : 0;
-    $item_id = $_POST['item_id'] ?? '';
-    $keep_image = $_POST['keep_image'] ?? '';
-    $image_name = $keep_image;
+    $item_id = trim($_POST['item_id'] ?? '');
+    $keep_image = trim($_POST['keep_image'] ?? '');
+    $image_name = $keep_image !== '' ? basename($keep_image) : '';
     $new_upload = false;
+
+    $valid_category_ids = array_map('intval', array_column($categories, 'id'));
 
     if ($name === '' || $price === '') {
         $error = "Punan ang pangalan at presyo ng pagkain.";
     } elseif (!is_numeric($price) || (float)$price < 0) {
         $error = "Maglagay ng valid na presyo.";
-    } elseif (
-        $category_id !== '' &&
-        !in_array(
-            (int)$category_id,
-            array_map('intval', array_column($categories, 'id')),
-            true
-        )
-    ) {
+    } elseif ($category_id !== '' && !in_array((int)$category_id, $valid_category_ids, true)) {
         $error = "Invalid na kategorya.";
     } else {
         try {
-            if (isset($_FILES['image']) &&
-                $_FILES['image']['error'] !== UPLOAD_ERR_NO_FILE) {
+            if (
+                isset($_FILES['image']) &&
+                $_FILES['image']['error'] !== UPLOAD_ERR_NO_FILE
+            ) {
+                $upload_err = $_FILES['image']['error'];
 
-                if ($_FILES['image']['error'] !== UPLOAD_ERR_OK) {
-                    throw new Exception("May problema sa pag-upload ng larawan.");
+                if ($upload_err !== UPLOAD_ERR_OK) {
+                    $upload_messages = [
+                        UPLOAD_ERR_INI_SIZE   => "Lumampas ang larawan sa server upload limit.",
+                        UPLOAD_ERR_FORM_SIZE  => "Lumampas ang larawan sa form size limit.",
+                        UPLOAD_ERR_PARTIAL    => "Hindi natapos ang pag-upload ng larawan. Subukan ulit.",
+                        UPLOAD_ERR_NO_TMP_DIR => "Walang temporary folder sa server.",
+                        UPLOAD_ERR_CANT_WRITE => "Hindi maisulat ang larawan sa disk ng server.",
+                        UPLOAD_ERR_EXTENSION  => "Pinigilan ng PHP extension ang pag-upload.",
+                    ];
+                    throw new Exception($upload_messages[$upload_err] ?? "May problema sa pag-upload ng larawan.");
                 }
 
                 if ($_FILES['image']['size'] > 5 * 1024 * 1024) {
@@ -121,41 +131,64 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $allowed = [
                     'image/jpeg' => 'jpg',
-                    'image/png' => 'png',
-                    'image/gif' => 'gif',
-                    'image/webp' => 'webp'
+                    'image/png'  => 'png',
+                    'image/gif'  => 'gif',
+                    'image/webp' => 'webp',
                 ];
 
-                $fileInfo = finfo_open(FILEINFO_MIME_TYPE);
-                $mime = finfo_file($fileInfo, $_FILES['image']['tmp_name']);
-                finfo_close($fileInfo);
+                $mime = '';
+                if (function_exists('finfo_open')) {
+                    $fileInfo = finfo_open(FILEINFO_MIME_TYPE);
+                    if ($fileInfo) {
+                        $mime = finfo_file($fileInfo, $_FILES['image']['tmp_name']) ?: '';
+                        finfo_close($fileInfo);
+                    }
+                }
+                if ($mime === '' && function_exists('mime_content_type')) {
+                    $mime = mime_content_type($_FILES['image']['tmp_name']) ?: '';
+                }
 
                 if (!isset($allowed[$mime])) {
                     throw new Exception("JPG, PNG, GIF, at WebP images lamang.");
                 }
 
-                $image_name = 'menu_' . $franchise['id'] . '_' .
+                if (!is_dir($upload_dir) && !@mkdir($upload_dir, 0777, true)) {
+                    throw new Exception("Hindi magawa ang upload folder sa server.");
+                }
+
+                if (!is_writable($upload_dir)) {
+                    @chmod($upload_dir, 0777);
+                }
+
+                if (!is_writable($upload_dir)) {
+                    throw new Exception("Walang write permission ang uploads/menu folder.");
+                }
+
+                $image_name = 'menu_' . (int)$franchise['id'] . '_' .
                     bin2hex(random_bytes(8)) . '.' . $allowed[$mime];
 
-                if (!move_uploaded_file(
-                    $_FILES['image']['tmp_name'],
-                    $upload_dir . $image_name
-                )) {
-                    throw new Exception("Hindi mai-save ang uploaded image.");
+                $target_path = $upload_dir . $image_name;
+
+                if (!move_uploaded_file($_FILES['image']['tmp_name'], $target_path)) {
+                    throw new Exception("Hindi mai-save ang uploaded image sa server.");
                 }
 
                 $new_upload = true;
             }
 
+            $cat_val = ($category_id !== '') ? (int)$category_id : null;
+            $price_val = number_format((float)$price, 2, '.', '');
+            $img_val = ($image_name !== '') ? $image_name : null;
+
             if ($item_id !== '') {
-                $item_id = (int)$item_id;
+                $item_id_int = (int)$item_id;
 
                 $stmt = $pdo->prepare("
                     SELECT id, image FROM menu
                     WHERE id = ? AND franchise_id = ?
                     LIMIT 1
                 ");
-                $stmt->execute([$item_id, $franchise['id']]);
+                $stmt->execute([$item_id_int, $franchise['id']]);
                 $oldItem = $stmt->fetch();
 
                 if (!$oldItem) {
@@ -175,24 +208,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $stmt->execute([
                     $name,
-                    $category_id !== '' ? (int)$category_id : null,
-                    $price,
+                    $cat_val,
+                    $price_val,
                     $description,
-                    $image_name,
+                    $img_val,
                     $available,
-                    $item_id,
-                    $franchise['id']
+                    $item_id_int,
+                    $franchise['id'],
                 ]);
 
-                if ($image_name !== $oldItem['image'] &&
-                    !empty($oldItem['image']) &&
-                    is_file($upload_dir . basename($oldItem['image']))) {
-                    unlink($upload_dir . basename($oldItem['image']));
+                $old_img = !empty($oldItem['image']) ? basename($oldItem['image']) : '';
+                if ($new_upload && $old_img !== '' && $old_img !== $image_name) {
+                    $old_file = $upload_dir . $old_img;
+                    if (is_file($old_file)) {
+                        @unlink($old_file);
+                    }
                 }
 
                 header("Location: my_menu.php?saved=updated");
                 exit;
-
             } else {
                 $stmt = $pdo->prepare("
                     INSERT INTO menu
@@ -202,34 +236,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $stmt->execute([
                     $franchise['id'],
-                    $category_id !== '' ? (int)$category_id : null,
+                    $cat_val,
                     $name,
                     $description,
-                    $image_name,
-                    $price,
-                    $available
+                    $img_val,
+                    $price_val,
+                    $available,
                 ]);
 
                 header("Location: my_menu.php?saved=added");
                 exit;
             }
-
         } catch (PDOException $e) {
-            error_log($e->getMessage());
-            $error = "Database error. Hindi na-save ang pagkain.";
+            error_log("HABHAB my_menu PDO error: " . $e->getMessage());
+            $error = "Database error: Hindi na-save ang pagkain. Pakisuri ang logs.";
 
-            if ($new_upload && is_file($upload_dir . basename($image_name))) {
-                unlink($upload_dir . basename($image_name));
+            if ($new_upload && $image_name !== '') {
+                $fail_file = $upload_dir . basename($image_name);
+                if (is_file($fail_file)) {
+                    @unlink($fail_file);
+                }
             }
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
+            error_log("HABHAB my_menu error: " . $e->getMessage());
             $error = $e->getMessage();
 
-            if ($new_upload && is_file($upload_dir . basename($image_name))) {
-                unlink($upload_dir . basename($image_name));
+            if ($new_upload && $image_name !== '') {
+                $fail_file = $upload_dir . basename($image_name);
+                if (is_file($fail_file)) {
+                    @unlink($fail_file);
+                }
             }
         }
     }
 }
+
+// Keep user inputs on failed POST when adding a new item
+$form_name = ($_SERVER['REQUEST_METHOD'] === 'POST' && !$edit_item)
+    ? ($_POST['name'] ?? '')
+    : ($edit_item['name'] ?? '');
+
+$form_category = ($_SERVER['REQUEST_METHOD'] === 'POST' && !$edit_item)
+    ? ($_POST['category_id'] ?? '')
+    : ($edit_item['category_id'] ?? '');
+
+$form_price = ($_SERVER['REQUEST_METHOD'] === 'POST' && !$edit_item)
+    ? ($_POST['price'] ?? '')
+    : ($edit_item['price'] ?? '');
+
+$form_description = ($_SERVER['REQUEST_METHOD'] === 'POST' && !$edit_item)
+    ? ($_POST['description'] ?? '')
+    : ($edit_item['description'] ?? '');
+
+$form_available = ($_SERVER['REQUEST_METHOD'] === 'POST')
+    ? isset($_POST['available'])
+    : (!$edit_item || !empty($edit_item['available']));
 
 // SUCCESS MESSAGE
 if (isset($_GET['saved'])) {
@@ -256,14 +317,13 @@ $availableItems = 0;
 $totalCategories = count($categories);
 
 foreach ($menu_items as $item) {
-    if ($item['available']) {
+    if (!empty($item['available'])) {
         $availableItems++;
     }
 }
 
 $unavailableItems = $totalItems - $availableItems;
 ?>
-
 <!DOCTYPE html>
 <html lang="tl">
 <head>
@@ -970,7 +1030,6 @@ tbody tr:hover {
         width: 100%;
     }
 
-    /* Compact 3-column stat strip on mobile so it doesn't stack awkwardly tall */
     .stats-grid {
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 8px;
@@ -1066,7 +1125,7 @@ tbody tr:hover {
         <div class="stat-card">
             <div>
                 <span>Kabuuang Pagkain</span>
-                <strong><?= $totalItems ?></strong>
+                <strong><?= (int)$totalItems ?></strong>
             </div>
             <div class="stat-icon"><i class="fa-solid fa-burger"></i></div>
         </div>
@@ -1074,7 +1133,7 @@ tbody tr:hover {
         <div class="stat-card">
             <div>
                 <span>Available Ngayon</span>
-                <strong><?= $availableItems ?></strong>
+                <strong><?= (int)$availableItems ?></strong>
             </div>
             <div class="stat-icon"><i class="fa-solid fa-circle-check"></i></div>
         </div>
@@ -1082,7 +1141,7 @@ tbody tr:hover {
         <div class="stat-card">
             <div>
                 <span>Mga Kategorya</span>
-                <strong><?= $totalCategories ?></strong>
+                <strong><?= (int)$totalCategories ?></strong>
             </div>
             <div class="stat-icon"><i class="fa-solid fa-layer-group"></i></div>
         </div>
@@ -1100,14 +1159,14 @@ tbody tr:hover {
             </div>
         </div>
 
-        <?php if ($error): ?>
+        <?php if ($error !== ''): ?>
             <div class="error-box">
                 <i class="fa-solid fa-circle-exclamation"></i>
                 <span><?= htmlspecialchars($error) ?></span>
             </div>
         <?php endif; ?>
 
-        <?php if ($success): ?>
+        <?php if ($success !== ''): ?>
             <div class="success-box">
                 <i class="fa-solid fa-circle-check"></i>
                 <span><?= htmlspecialchars($success) ?></span>
@@ -1139,7 +1198,7 @@ tbody tr:hover {
                     <label for="food-name">PANGALAN NG PAGKAIN *</label>
                     <input type="text" id="food-name" name="name"
                         placeholder="Hal. Signature Chicken Burger"
-                        value="<?= htmlspecialchars($edit_item['name'] ?? '') ?>" required>
+                        value="<?= htmlspecialchars($form_name) ?>" required>
                 </div>
 
                 <div class="form-group">
@@ -1148,7 +1207,7 @@ tbody tr:hover {
                         <option value="">Pumili ng Kategorya</option>
                         <?php foreach ($categories as $cat): ?>
                             <option value="<?= (int)$cat['id'] ?>"
-                                <?= ($edit_item && $edit_item['category_id'] == $cat['id']) ? 'selected' : '' ?>>
+                                <?= ((string)$form_category === (string)$cat['id']) ? 'selected' : '' ?>>
                                 <?= htmlspecialchars($cat['name']) ?>
                             </option>
                         <?php endforeach; ?>
@@ -1159,13 +1218,13 @@ tbody tr:hover {
                     <label for="food-price">PRESYO (₱) *</label>
                     <input type="number" id="food-price" name="price" step="0.01" min="0"
                         placeholder="0.00"
-                        value="<?= htmlspecialchars($edit_item['price'] ?? '') ?>" required>
+                        value="<?= htmlspecialchars($form_price) ?>" required>
                 </div>
 
                 <div class="form-group">
                     <label for="food-description">DESKRIPSYON</label>
                     <textarea id="food-description" name="description"
-                        placeholder="Ilarawan ang iyong masarap na pagkain..."><?= htmlspecialchars($edit_item['description'] ?? '') ?></textarea>
+                        placeholder="Ilarawan ang iyong masarap na pagkain..."><?= htmlspecialchars($form_description) ?></textarea>
                 </div>
 
                 <div class="form-group">
@@ -1189,7 +1248,7 @@ tbody tr:hover {
 
             <div class="checkbox-group">
                 <input type="checkbox" name="available" id="available"
-                    <?= (!$edit_item || $edit_item['available']) ? 'checked' : '' ?>>
+                    <?= $form_available ? 'checked' : '' ?>>
                 <label for="available">Gawing available sa mga customer</label>
             </div>
 
@@ -1278,7 +1337,7 @@ tbody tr:hover {
                         </td>
 
                         <td>
-                            <?php if ($item['available']): ?>
+                            <?php if (!empty($item['available'])): ?>
                                 <span class="status-available">
                                     <i class="fa-solid fa-circle-check"></i> Available
                                 </span>
@@ -1324,3 +1383,6 @@ tbody tr:hover {
 
 </body>
 </html>
+<?php
+ob_end_flush();
+?>
