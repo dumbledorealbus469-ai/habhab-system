@@ -115,8 +115,11 @@ function resolveAllowedOrderStatusValue(PDO $pdo, string $desiredStatus): string
     return $desiredStatus;
 }
 
-function resolveCustomerName(array $row): string
+function resolveCustomerName(?array $row): string
 {
+    if (!$row) {
+        return 'Customer';
+    }
     foreach (['customer_name', 'full_name', 'customer_full_name', 'buyer_name', 'recipient_name', 'user_name', 'name'] as $k) {
         $val = trim((string) ($row[$k] ?? ''));
         if ($val !== '') {
@@ -135,8 +138,11 @@ function resolveCustomerName(array $row): string
     return 'Customer';
 }
 
-function resolveCustomerPhone(array $row): string
+function resolveCustomerPhone(?array $row): string
 {
+    if (!$row) {
+        return '';
+    }
     foreach (['customer_phone', 'contact_number', 'contact_no', 'mobile_number', 'mobile', 'phone_number', 'phone'] as $k) {
         $val = trim((string) ($row[$k] ?? ''));
         if ($val !== '') {
