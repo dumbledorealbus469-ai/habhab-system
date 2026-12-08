@@ -19,19 +19,19 @@ function redirectByRole(?string $role): void {
         case 'driver':
         case 'rider':
         case 'delivery':
-            header("Location: ../delivery/index.php");
+            header("Location: /delivery/index.php");
             exit;
         case 'franchisee':
-            header("Location: ../franchise/index.php");
+            header("Location: /franchise/index.php");
             exit;
         case 'customer':
-            header("Location: ../customer/index.php");
+            header("Location: /customer/index.php");
             exit;
         case 'admin':
-            header("Location: ../admin/index.php");
+            header("Location: /admin/index.php");
             exit;
         default:
-            header("Location: ../index.php");
+            header("Location: /index.php");
             exit;
     }
 }
@@ -646,15 +646,15 @@ body {
 <body>
 
 <nav class="navbar" aria-label="Primary Navigation">
-    <a href="../index.php" class="logo" aria-label="HABHAB Home">
+    <a href="/index.php" class="logo" aria-label="HABHAB Home">
         <span class="habhab-brand-icon" aria-hidden="true">
             <i class="fa-solid fa-utensils"></i>
         </span>
         <span>HAB<span>HAB</span></span>
     </a>
     <div class="nav-actions">
-        <a href="login.php" class="nav-login is-active">Login</a>
-        <a href="register.php" class="nav-register">Register</a>
+        <a href="/auth/login.php" class="nav-login is-active">Login</a>
+        <a href="/auth/register.php" class="nav-register">Register</a>
     </div>
 </nav>
 
@@ -711,7 +711,7 @@ body {
                 </div>
             <?php endif; ?>
 
-            <form method="POST" action="login.php">
+            <form method="POST" action="/auth/login.php">
 
                 <div class="form-group">
                     <label for="email">EMAIL ADDRESS</label>
@@ -748,7 +748,7 @@ body {
 
             <div class="auth-link">
                 Don't have an account?
-                <a href="register.php">Create one</a>
+                <a href="/auth/register.php">Create one</a>
             </div>
 
             <div class="security-note">
