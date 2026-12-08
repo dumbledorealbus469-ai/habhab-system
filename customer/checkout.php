@@ -2,6 +2,7 @@
 session_start();
 require_once '../includes/helpers.php';
 require_once '../config/db_connect.php';
+require_once __DIR__ . '/../config/paymongo_config.php';
 require_once __DIR__ . '/../config/paymongo.php'; // PayMongo helper (graceful boot; walang fatal kahit walang key)
 
 require_login();
@@ -156,23 +157,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $successUrl = $baseUrl . '/customer/paymongo_success.php?order_id=' . $order_id;
                 $cancelUrl  = $baseUrl . '/customer/paymongo_cancel.php?order_id=' . $order_id . '&franchise_id=' . $franchise_id;
 
+                $paymentMethods = (defined('PAYMONGO_PAYMENT_METHODS') && is_array(PAYMONGO_PAYMENT_METHODS))
+                    ? PAYMONGO_PAYMENT_METHODS
+                    : [];
+
                 $payload = [
-                    'line_items'           => $lineItems,
-                    'payment_method_types' => ['qrph', 'gcash', 'card'],
-                    'reference_number'     => 'HABHAB-' . str_pad((string) $order_id, 6, '0', STR_PAD_LEFT),
-                    'description'          => ($store['name'] ?? 'HABHAB') . ' order #' . $order_id,
-                    'metadata'             => ['order_id' => $order_id, 'user_id' => $user_id],
-                    'success_url'          => $successUrl,
-                    'cancel_url'           => $cancelUrl,
+                    'line_items'       => $lineItems,
+                    'reference_number' => 'HABHAB-' . str_pad((string) $order_id, 6, '0', STR_PAD_LEFT),
+                    'description'      => ($store['name'] ?? 'HABHAB') . ' order #' . $order_id,
+                    'metadata'         => ['order_id' => $order_id, 'user_id' => $user_id],
+                    'success_url'      => $successUrl,
+                    'cancel_url'       => $cancelUrl,
                 ];
 
-                try {
-                    $session = PayMongo::createCheckoutSession($payload);
-                } catch (Throwable $pmErr) {
-                    error_log('HABHAB PayMongo primary payload failed: ' . $pmErr->getMessage());
-                    $payload['payment_method_types'] = ['qrph'];
-                    $session = PayMongo::createCheckoutSession($payload);
+                if (!empty($paymentMethods)) {
+                    $payload['payment_method_types'] = $paymentMethods;
                 }
+
+                $session = PayMongo::createCheckoutSession($payload);
 
                 if (!$session || empty($session['attributes']['checkout_url'])) {
                     throw new RuntimeException('Walang nabuong checkout URL mula sa PayMongo.');
