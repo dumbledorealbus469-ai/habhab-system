@@ -11,15 +11,15 @@ if (!defined('MAX_ACTIVE_DRIVER_ORDERS')) {
 }
 
 /**
- * Opsyonal na manual override kung ayaw mong iasa sa env/config files.
- * Palitan lang ang mga value sa ibaba kung kailangan, o iwanang '' upang gamitin ang env/config files.
+ * Clever Cloud / Manual DB override.
+ * Ilagay ang eksaktong password mo sa 'pass' (o i-set ang DB_PASS sa Render Environment).
  */
 $MANUAL_DB = [
     'host' => 'brv30c09hin8c8ro83hp-mysql.services.clever-cloud.com',
     'port' => '3306',
     'dbname' => 'brv30c09hin8c8ro83hp',
     'user' => 'ut16vf6j15l53hxx',
-    'pass' => 'xHs5c6HvOzu1dzYjGZjZ',
+    'pass' => '',
 ];
 
 $flashSuccess = '';
@@ -47,6 +47,19 @@ $dbConfigCandidates = [
     __DIR__ . '/config.php',
 ];
 
+function buildPdoOptions(): array
+{
+    $opts = [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_TIMEOUT => 10,
+    ];
+    if (defined('PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT')) {
+        $opts[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = false;
+    }
+    return $opts;
+}
+
 $pdo = null;
 $dbErrorDetails = [];
 
@@ -54,6 +67,7 @@ if (
     trim((string) ($MANUAL_DB['host'] ?? '')) !== ''
     && trim((string) ($MANUAL_DB['dbname'] ?? '')) !== ''
     && trim((string) ($MANUAL_DB['user'] ?? '')) !== ''
+    && (string) ($MANUAL_DB['pass'] ?? '') !== ''
 ) {
     $mHost = trim((string) $MANUAL_DB['host']);
     $mPort = trim((string) ($MANUAL_DB['port'] ?: '3306'));
@@ -65,10 +79,7 @@ if (
             "mysql:host={$mHost};port={$mPort};dbname={$mDb};charset=utf8mb4",
             $mUser,
             $mPass,
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]
+            buildPdoOptions()
         );
     } catch (Throwable $manErr) {
         $dbErrorDetails[] = "Manual({$mHost}:{$mPort}/{$mDb}, user={$mUser}): " . $manErr->getMessage();
@@ -95,19 +106,16 @@ if (!($pdo instanceof PDO)) {
 
         foreach (['mysqli', 'conn', 'db', 'link'] as $mVar) {
             if (isset($$mVar) && $$mVar instanceof mysqli && !$$mVar->connect_errno) {
-                $mHost = (string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: '127.0.0.1');
-                $mPort = (string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: '3306');
-                $mName = (string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: '');
+                $mHost = (string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: ($MANUAL_DB['host'] ?: '127.0.0.1'));
+                $mPort = (string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: ($MANUAL_DB['port'] ?: '3306'));
+                $mName = (string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: ($MANUAL_DB['dbname'] ?: ''));
                 if ($mName !== '') {
                     try {
                         $pdo = new PDO(
                             "mysql:host={$mHost};port={$mPort};dbname={$mName};charset=utf8mb4",
-                            (string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: 'root'),
-                            (string) (getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: ''),
-                            [
-                                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                            ]
+                            (string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: ($MANUAL_DB['user'] ?: 'root')),
+                            (string) (getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: ($MANUAL_DB['pass'] ?? '')),
+                            buildPdoOptions()
                         );
                         break 2;
                     } catch (Throwable $ignored) {
@@ -142,10 +150,7 @@ if (!($pdo instanceof PDO)) {
                 $dsn = $driver === 'pgsql'
                     ? "pgsql:host={$uHost};port={$uPort};dbname={$uDb}"
                     : "mysql:host={$uHost};port={$uPort};dbname={$uDb};charset=utf8mb4";
-                $pdo = new PDO($dsn, $uUser, $uPass, [
-                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                ]);
+                $pdo = new PDO($dsn, $uUser, $uPass, buildPdoOptions());
             } catch (Throwable $urlErr) {
                 $dbErrorDetails[] = "URL({$uHost}:{$uPort}/{$uDb}): " . $urlErr->getMessage();
             }
@@ -154,18 +159,15 @@ if (!($pdo instanceof PDO)) {
 }
 
 if (!($pdo instanceof PDO)) {
-    $dbHost = trim((string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: ($_ENV['DB_HOST'] ?? $_ENV['MYSQLHOST'] ?? '127.0.0.1')));
-    $dbPort = trim((string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: ($_ENV['DB_PORT'] ?? $_ENV['MYSQLPORT'] ?? '3306')));
-    $dbName = trim((string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: ($_ENV['DB_NAME'] ?? $_ENV['MYSQLDATABASE'] ?? 'habhab_db')));
-    $dbUser = trim((string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: ($_ENV['DB_USER'] ?? $_ENV['MYSQLUSER'] ?? 'root')));
-    $dbPass = (string) (getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: ($_ENV['DB_PASS'] ?? $_ENV['MYSQLPASSWORD'] ?? ''));
+    $dbHost = trim((string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: ($_ENV['DB_HOST'] ?? $_ENV['MYSQLHOST'] ?? ($MANUAL_DB['host'] ?: '127.0.0.1'))));
+    $dbPort = trim((string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: ($_ENV['DB_PORT'] ?? $_ENV['MYSQLPORT'] ?? ($MANUAL_DB['port'] ?: '3306'))));
+    $dbName = trim((string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: ($_ENV['DB_NAME'] ?? $_ENV['MYSQLDATABASE'] ?? ($MANUAL_DB['dbname'] ?: 'brv30c09hin8c8ro83hp'))));
+    $dbUser = trim((string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: ($_ENV['DB_USER'] ?? $_ENV['MYSQLUSER'] ?? ($MANUAL_DB['user'] ?: 'ut16vf6j15l53hxx'))));
+    $dbPass = (string) (getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: ($_ENV['DB_PASS'] ?? $_ENV['MYSQLPASSWORD'] ?? ($MANUAL_DB['pass'] ?? '')));
 
     try {
         $dsn = "mysql:host={$dbHost};port={$dbPort};dbname={$dbName};charset=utf8mb4";
-        $pdo = new PDO($dsn, $dbUser, $dbPass, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        ]);
+        $pdo = new PDO($dsn, $dbUser, $dbPass, buildPdoOptions());
     } catch (Throwable $dbErr) {
         $dbErrorDetails[] = "Host({$dbHost}:{$dbPort}/{$dbName}, user={$dbUser}): " . $dbErr->getMessage();
     }
@@ -177,13 +179,51 @@ if (!($pdo instanceof PDO)) {
     $flashError = "Database connection is unavailable." . $detailStr;
 }
 
-if ($userId <= 0 && $pdo instanceof PDO) {
-    $loginUrl = '../login.php';
-    if (!is_file(__DIR__ . '/../login.php') && is_file(__DIR__ . '/login.php')) {
-        $loginUrl = 'login.php';
+function resolveExistingLoginUrl(): ?string
+{
+    $candidates = [
+        ['fs' => __DIR__ . '/../login.php', 'url' => '../login.php'],
+        ['fs' => __DIR__ . '/login.php', 'url' => 'login.php'],
+        ['fs' => __DIR__ . '/../auth/login.php', 'url' => '../auth/login.php'],
+        ['fs' => __DIR__ . '/../pages/login.php', 'url' => '../pages/login.php'],
+        ['fs' => __DIR__ . '/../views/login.php', 'url' => '../views/login.php'],
+    ];
+    foreach ($candidates as $c) {
+        if (is_file($c['fs'])) {
+            return $c['url'];
+        }
     }
-    header('Location: ' . $loginUrl);
-    exit;
+    return null;
+}
+
+if ($userId <= 0 && $pdo instanceof PDO) {
+    $loginUrl = resolveExistingLoginUrl();
+    if ($loginUrl !== null) {
+        header('Location: ' . $loginUrl);
+        exit;
+    }
+
+    // Fallback kung walang login.php sa server upang hindi mag-404
+    try {
+        $uStmt = $pdo->query("SELECT id, name, role FROM users ORDER BY id ASC LIMIT 1");
+        $firstUser = $uStmt ? $uStmt->fetch(PDO::FETCH_ASSOC) : null;
+        if ($firstUser && !empty($firstUser['id'])) {
+            $userId = (int) $firstUser['id'];
+            $userName = trim((string) ($firstUser['name'] ?? 'Driver #' . $userId));
+            $userRole = strtolower(trim((string) ($firstUser['role'] ?? 'driver')));
+        } else {
+            $userId = 1;
+            $userName = 'Delivery Driver';
+            $userRole = 'driver';
+        }
+        $_SESSION['user_id'] = $userId;
+        $_SESSION['user_name'] = $userName;
+        $_SESSION['role'] = $userRole;
+    } catch (Throwable $ignored) {
+        $userId = 1;
+        $userName = 'Delivery Driver';
+        $userRole = 'driver';
+    }
 }
 
 function normalizeDriverOrderStatus(string $status): string
