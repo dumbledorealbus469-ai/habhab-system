@@ -1,18 +1,113 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (!ob_get_level()) {
+    ob_start();
+}
+
 require_once '../includes/helpers.php';
 require_once '../config/db_connect.php';
+
+$primary_upload_dir = __DIR__ . '/../uploads/menu/';
+$primary_upload_url = '../uploads/menu/';
+$tmp_upload_dir     = rtrim(sys_get_temp_dir(), '/\\') . '/habhab_uploads/menu/';
+
+$find_image_path = function (?string $filename) use ($primary_upload_dir, $tmp_upload_dir): ?string {
+    if (empty($filename)) {
+        return null;
+    }
+    $clean = basename($filename);
+    if ($clean === '' || $clean === '.' || $clean === '..') {
+        return null;
+    }
+    $p1 = $primary_upload_dir . $clean;
+    if (is_file($p1)) {
+        return $p1;
+    }
+    $p2 = $tmp_upload_dir . $clean;
+    if (is_file($p2)) {
+        return $p2;
+    }
+    return null;
+};
+
+$get_image_url = function (string $filename) use ($primary_upload_dir, $primary_upload_url): string {
+    $clean = basename($filename);
+    if (is_file($primary_upload_dir . $clean)) {
+        return $primary_upload_url . rawurlencode($clean);
+    }
+    return '?serve_img=' . rawurlencode($clean);
+};
+
+// Serve image if stored in fallback temp directory
+if (isset($_GET['serve_img']) && $_GET['serve_img'] !== '') {
+    $img_file = $find_image_path((string) $_GET['serve_img']);
+    if ($img_file && is_file($img_file)) {
+        $mime = 'image/jpeg';
+        if (function_exists('finfo_open')) {
+            $fi = finfo_open(FILEINFO_MIME_TYPE);
+            if ($fi) {
+                $detected = finfo_file($fi, $img_file);
+                if ($detected) {
+                    $mime = $detected;
+                }
+                finfo_close($fi);
+            }
+        }
+        while (ob_get_level()) {
+            ob_end_clean();
+        }
+        header('Content-Type: ' . $mime);
+        header('Content-Length: ' . filesize($img_file));
+        header('Cache-Control: public, max-age=3600');
+        readfile($img_file);
+        exit;
+    }
+    http_response_code(404);
+    exit;
+}
 
 require_login();
 require_role(['customer']);
 
-$cart = $_SESSION['cart'] ?? [];
+$cart = is_array($_SESSION['cart'] ?? null) ? $_SESSION['cart'] : [];
+
+// Lookup missing images from menu table if not present in session cart
+$missingImageIds = [];
+foreach ($cart as $it) {
+    if (!is_array($it)) {
+        continue;
+    }
+    $hasImg = !empty($it['image']) || !empty($it['image_url']);
+    $mid = (int) ($it['item_id'] ?? ($it['menu_id'] ?? ($it['id'] ?? 0)));
+    if (!$hasImg && $mid > 0) {
+        $missingImageIds[$mid] = $mid;
+    }
+}
+
+$dbImagesById = [];
+if (!empty($missingImageIds)) {
+    $ids = array_values($missingImageIds);
+    $placeholders = implode(',', array_fill(0, count($ids), '?'));
+    $imgStmt = $pdo->prepare("SELECT id, image FROM menu WHERE id IN ($placeholders)");
+    $imgStmt->execute($ids);
+    foreach ($imgStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        if (!empty($row['image'])) {
+            $dbImagesById[(int) $row['id']] = (string) $row['image'];
+        }
+    }
+}
+
 $total_items = 0;
 $grand_total = 0;
 $grouped = [];
 
 // I-group ang items ayon sa franchise
 foreach ($cart as $item) {
+    if (!is_array($item)) {
+        continue;
+    }
     $fid = (int)($item['franchise_id'] ?? 0);
     if ($fid <= 0) {
         continue;
@@ -30,6 +125,17 @@ foreach ($cart as $item) {
             'total' => 0
         ];
     }
+
+    $imgName = (string) ($item['image'] ?? ($item['image_url'] ?? ''));
+    if ($imgName === '') {
+        $mid = (int) ($item['item_id'] ?? ($item['menu_id'] ?? ($item['id'] ?? 0)));
+        if ($mid > 0 && isset($dbImagesById[$mid])) {
+            $imgName = $dbImagesById[$mid];
+        }
+    }
+
+    $resolvedPath = $find_image_path($imgName);
+    $item['_resolved_image_url'] = $resolvedPath ? $get_image_url($imgName) : null;
 
     $qty = (int)($item['quantity'] ?? 1);
     $price = (float)($item['price'] ?? 0);
@@ -73,7 +179,7 @@ foreach ($cart as $item) {
     --danger-bg: rgba(239, 68, 68, 0.12);
 }
 
-* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
 body {
     min-height: 100vh;
@@ -228,6 +334,13 @@ h1 {
     color: var(--accent);
     flex-shrink: 0;
     overflow: hidden;
+}
+
+.item-img img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
 }
 
 .item-info {
@@ -420,8 +533,8 @@ h1 {
                 <?php foreach ($data['items'] as $idx => $item): ?>
                     <div class="cart-item">
                         <div class="item-img">
-                            <?php if (!empty($item['image'])): ?>
-                                <img src="../uploads/menu/<?= rawurlencode($item['image']) ?>" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:10px;">
+                            <?php if (!empty($item['_resolved_image_url'])): ?>
+                                <img src="<?= htmlspecialchars($item['_resolved_image_url'], ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars((string)($item['name'] ?? 'Food'), ENT_QUOTES, 'UTF-8') ?>">
                             <?php else: ?>
                                 <i class="fa-solid fa-utensils"></i>
                             <?php endif; ?>
@@ -470,3 +583,8 @@ h1 {
 </div>
 </body>
 </html>
+<?php
+if (ob_get_level()) {
+    ob_end_flush();
+}
+?>
