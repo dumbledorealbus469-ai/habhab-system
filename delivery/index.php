@@ -4,400 +4,501 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-require_once __DIR__ . '/../includes/helpers.php';
+date_default_timezone_set('Asia/Manila');
 
-if (file_exists(__DIR__ . '/../config/db_connect.php')) {
-    require_once __DIR__ . '/../config/db_connect.php';
-} elseif (file_exists(__DIR__ . '/../config/database.php')) {
-    require_once __DIR__ . '/../config/database.php';
-} else {
-    http_response_code(500);
-    exit('Database configuration file not found.');
+if (!defined('MAX_ACTIVE_DRIVER_ORDERS')) {
+    define('MAX_ACTIVE_DRIVER_ORDERS', 3);
 }
-
-require_role(['driver', 'rider', 'delivery']);
-
-$userId = (int) ($_SESSION['user_id'] ?? 0);
-$userName = (string) ($_SESSION['name'] ?? $_SESSION['full_name'] ?? 'Delivery Driver');
 
 $flashSuccess = '';
 $flashError = '';
-$driverRecordId = 0;
 
-if (isset($_GET['msg']) && (string) $_GET['msg'] !== '') {
-    $flashSuccess = (string) $_GET['msg'];
-}
-if (isset($_GET['err']) && (string) $_GET['err'] !== '') {
-    $flashError = (string) $_GET['err'];
+$userId = (int) ($_SESSION['user_id'] ?? $_SESSION['id'] ?? 0);
+$userRole = strtolower(trim((string) ($_SESSION['role'] ?? $_SESSION['user_role'] ?? '')));
+$userName = trim((string) ($_SESSION['user_name'] ?? $_SESSION['name'] ?? $_SESSION['username'] ?? ''));
+
+$dbConfigCandidates = [
+    __DIR__ . '/../config/db.php',
+    __DIR__ . '/../includes/db.php',
+    __DIR__ . '/../db.php',
+    __DIR__ . '/../database.php',
+];
+
+$pdo = null;
+foreach ($dbConfigCandidates as $cfgPath) {
+    if (is_file($cfgPath)) {
+        require_once $cfgPath;
+        if (isset($pdo) && $pdo instanceof PDO) {
+            break;
+        }
+        if (isset($conn) && $conn instanceof PDO) {
+            $pdo = $conn;
+            break;
+        }
+    }
 }
 
-function normalizeDriverOrderStatus(string $raw): string
+if (!($pdo instanceof PDO)) {
+    $dbHost = getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: '127.0.0.1';
+    $dbPort = getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: '3306';
+    $dbName = getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: 'habhab_db';
+    $dbUser = getenv('DB_USER') ?: getenv('MYSQLUSER') ?: 'root';
+    $dbPass = getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: '';
+
+    try {
+        $dsn = "mysql:host={$dbHost};port={$dbPort};dbname={$dbName};charset=utf8mb4";
+        $pdo = new PDO($dsn, $dbUser, $dbPass, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+    } catch (Throwable $dbErr) {
+        error_log('delivery/index.php DB connection failed: ' . $dbErr->getMessage());
+        $flashError = "Database connection error: " . $dbErr->getMessage();
+    }
+}
+
+if ($userId <= 0 && $pdo instanceof PDO) {
+    $loginUrl = '../login.php';
+    if (!is_file(__DIR__ . '/../login.php') && is_file(__DIR__ . '/login.php')) {
+        $loginUrl = 'login.php';
+    }
+    header('Location: ' . $loginUrl);
+    exit;
+}
+
+function normalizeDriverOrderStatus(string $status): string
 {
-    return strtolower(trim(str_replace(['_', '-'], ' ', $raw)));
+    $clean = strtolower(trim(str_replace(['_', '-'], ' ', $status)));
+    $clean = preg_replace('/\s+/', ' ', $clean) ?? $clean;
+    if (in_array($clean, ['ready for pickup', 'ready_for_pickup', 'ready'], true)) {
+        return 'ready to pick up';
+    }
+    if (in_array($clean, ['out_for_delivery', 'picked up', 'picked_up', 'on the way', 'in transit'], true)) {
+        return 'out for delivery';
+    }
+    if (in_array($clean, ['completed', 'complete', 'delivered_to_customer'], true)) {
+        return 'delivered';
+    }
+    return $clean;
 }
 
-function resolveAllowedOrderStatusValue(PDO $pdo, string $desiredLabel): string
+function resolveAllowedOrderStatusValue(PDO $pdo, string $desiredStatus): string
 {
-    static $cachedAllowed = null;
-    if ($cachedAllowed === null) {
-        $cachedAllowed = [];
-        try {
-            $colStmt = $pdo->query("SHOW COLUMNS FROM orders LIKE 'status'");
-            $colRow = $colStmt ? $colStmt->fetch(PDO::FETCH_ASSOC) : null;
-            $typeStr = (string) ($colRow['Type'] ?? '');
-            if (stripos($typeStr, 'enum(') === 0 && preg_match_all("/'((?:[^'\\\\]|\\\\.)*)'/", $typeStr, $m)) {
-                foreach ($m[1] as $val) {
-                    $cachedAllowed[] = stripslashes($val);
+    try {
+        $colStmt = $pdo->query("SHOW COLUMNS FROM orders LIKE 'status'");
+        $colRow = $colStmt ? $colStmt->fetch(PDO::FETCH_ASSOC) : null;
+        $colType = (string) ($colRow['Type'] ?? '');
+        if (stripos($colType, 'enum(') === 0) {
+            preg_match_all("/'((?:[^'\\\\]|\\\\.)*)'/", $colType, $matches);
+            $allowed = array_map(static fn($v) => stripcslashes($v), $matches[1] ?? []);
+            if (!empty($allowed)) {
+                $targetNorm = normalizeDriverOrderStatus($desiredStatus);
+                foreach ($allowed as $opt) {
+                    if (strcasecmp($opt, $desiredStatus) === 0 || normalizeDriverOrderStatus($opt) === $targetNorm) {
+                        return $opt;
+                    }
                 }
-            }
-        } catch (Throwable $ignored) {
-            $cachedAllowed = [];
-        }
-    }
-
-    if (empty($cachedAllowed)) {
-        return $desiredLabel;
-    }
-
-    $targetNorm = normalizeDriverOrderStatus($desiredLabel);
-    foreach ($cachedAllowed as $allowed) {
-        if (normalizeDriverOrderStatus($allowed) === $targetNorm) {
-            return $allowed;
-        }
-    }
-
-    $candidatesByBucket = [
-        'out for delivery' => ['out_for_delivery', 'Out for Delivery', 'out for delivery', 'delivering', 'on_delivery', 'in_transit', 'picked_up', 'picked up'],
-        'delivered'        => ['delivered', 'Delivered', 'completed', 'Completed'],
-        'ready to pick up' => ['ready_to_pick_up', 'Ready to pick up', 'ready for pickup', 'ready', 'preparing', 'pending'],
-    ];
-
-    foreach ($candidatesByBucket[$targetNorm] ?? [] as $cand) {
-        foreach ($cachedAllowed as $allowed) {
-            if (strcasecmp($allowed, $cand) === 0 || normalizeDriverOrderStatus($allowed) === normalizeDriverOrderStatus($cand)) {
-                return $allowed;
+                foreach ($allowed as $opt) {
+                    $n = normalizeDriverOrderStatus($opt);
+                    if ($targetNorm === 'out for delivery' && (str_contains($n, 'deliver') || str_contains($n, 'transit') || str_contains($n, 'pick'))) {
+                        return $opt;
+                    }
+                    if ($targetNorm === 'delivered' && (str_contains($n, 'deliver') || str_contains($n, 'complet'))) {
+                        return $opt;
+                    }
+                }
+                return $allowed[0];
             }
         }
+    } catch (Throwable $ignored) {
     }
-
-    return $cachedAllowed[0];
+    return $desiredStatus;
 }
 
-function isGenericCustomerLabel(string $value): bool
+function resolveCustomerName(array $row): string
 {
-    $low = strtolower(trim($value));
-    return $low === '' || in_array($low, ['customer', 'guest', 'n/a', 'none', 'null'], true);
-}
-
-function resolveCustomerName(?array $ord): string
-{
-    if (!$ord) {
-        return 'Customer';
-    }
-    foreach (['customer_name', 'recipient_name', 'full_name', 'buyer_name', 'name', 'joined_customer_name', 'customer_username'] as $col) {
-        if (!empty($ord[$col])) {
-            $candidate = trim((string) $ord[$col]);
-            if (!isGenericCustomerLabel($candidate)) {
-                return $candidate;
-            }
+    foreach (['customer_name', 'full_name', 'customer_full_name', 'buyer_name', 'recipient_name', 'user_name', 'name'] as $k) {
+        $val = trim((string) ($row[$k] ?? ''));
+        if ($val !== '') {
+            return $val;
         }
     }
-    if (!empty($ord['user_id']) && (int) $ord['user_id'] > 0) {
-        return 'Customer #' . (int) $ord['user_id'];
+    $first = trim((string) ($row['first_name'] ?? ''));
+    $last = trim((string) ($row['last_name'] ?? ''));
+    $combined = trim($first . ' ' . $last);
+    if ($combined !== '') {
+        return $combined;
+    }
+    if (!empty($row['user_id'])) {
+        return 'Customer #' . (int) $row['user_id'];
     }
     return 'Customer';
 }
 
-function resolveCustomerPhone(?array $ord): string
+function resolveCustomerPhone(array $row): string
 {
-    if (!$ord) {
-        return '';
-    }
-    foreach (['customer_phone', 'contact_number', 'phone', 'mobile', 'contact_no', 'joined_customer_phone'] as $col) {
-        if (!empty($ord[$col]) && trim((string) $ord[$col]) !== '') {
-            return trim((string) $ord[$col]);
+    foreach (['customer_phone', 'contact_number', 'contact_no', 'mobile_number', 'mobile', 'phone_number', 'phone'] as $k) {
+        $val = trim((string) ($row[$k] ?? ''));
+        if ($val !== '') {
+            return $val;
         }
     }
     return '';
 }
 
-function resolveOrderAddress(?array $ord): string
+function resolveOrderAddress(?array $row): string
 {
-    if (!$ord) {
+    if (!$row) {
         return 'City of Baybay, Leyte';
     }
-    $addr = trim((string) (
-        $ord['delivery_address']
-        ?? $ord['address']
-        ?? $ord['customer_address']
-        ?? $ord['shipping_address']
-        ?? $ord['location']
-        ?? 'City of Baybay, Leyte'
-    ));
-    return $addr !== '' ? $addr : 'City of Baybay, Leyte';
-}
-
-function resolveOrderFranchiseId(?array $ord): int
-{
-    if (!$ord) {
-        return 0;
-    }
-    foreach (['franchise_id', 'store_id', 'branch_id'] as $col) {
-        if (isset($ord[$col]) && (int) $ord[$col] > 0) {
-            return (int) $ord[$col];
+    foreach (['delivery_address', 'shipping_address', 'customer_address', 'address', 'destination_address', 'location'] as $k) {
+        $val = trim((string) ($row[$k] ?? ''));
+        if ($val !== '') {
+            return $val;
         }
     }
-    return 0;
+    return 'City of Baybay, Leyte';
 }
 
-function resolveFranchiseInfo(?array $ord, array $franchisesById): array
+function resolvePaymentMethod(array $row, ?array $reportRow = null): string
 {
-    $fid = resolveOrderFranchiseId($ord);
+    foreach (['payment_method', 'payment_type', 'pay_method', 'payment_mode', 'method'] as $k) {
+        $val = trim((string) ($row[$k] ?? ''));
+        if ($val !== '') {
+            return $val;
+        }
+    }
+    $note = (string) ($reportRow['receipt_note'] ?? '');
+    if (preg_match('/Payment:\s*([^|]+)/i', $note, $m)) {
+        $parsed = trim($m[1]);
+        if ($parsed !== '') {
+            return $parsed;
+        }
+    }
+    return 'PayMongo';
+}
+
+function resolveFranchiseInfo(array $row, array $franchisesById = []): array
+{
+    $fid = (int) ($row['franchise_id'] ?? $row['branch_id'] ?? $row['store_id'] ?? 0);
     $fRow = ($fid > 0 && isset($franchisesById[$fid])) ? $franchisesById[$fid] : null;
 
-    $name = '';
-    if ($fRow) {
-        foreach (['name', 'franchise_name', 'store_name', 'branch_name', 'title'] as $col) {
-            if (!empty($fRow[$col]) && trim((string) $fRow[$col]) !== '') {
-                $name = trim((string) $fRow[$col]);
-                break;
-            }
-        }
-    }
-    if ($name === '' && $ord) {
-        foreach (['franchise_name', 'store_name', 'branch_name'] as $col) {
-            if (!empty($ord[$col]) && trim((string) $ord[$col]) !== '') {
-                $name = trim((string) $ord[$col]);
-                break;
-            }
-        }
-    }
+    $name = trim((string) ($row['franchise_name'] ?? $row['branch_name'] ?? $row['store_name'] ?? ($fRow['name'] ?? $fRow['franchise_name'] ?? $fRow['branch_name'] ?? '')));
     if ($name === '') {
-        $name = $fid > 0 ? "Franchise #{$fid}" : 'HABHAB Franchise';
+        $name = $fid > 0 ? 'HABHAB Franchise #' . $fid : 'HABHAB Franchise';
     }
 
-    $location = '';
-    if ($fRow) {
-        foreach (['address', 'location', 'franchise_address', 'store_address', 'street_address', 'municipality', 'city'] as $col) {
-            if (!empty($fRow[$col]) && trim((string) $fRow[$col]) !== '') {
-                $location = trim((string) $fRow[$col]);
-                break;
-            }
-        }
-    }
-    if ($location === '' && $ord) {
-        foreach (['franchise_address', 'store_address', 'pickup_address', 'franchise_location'] as $col) {
-            if (!empty($ord[$col]) && trim((string) $ord[$col]) !== '') {
-                $location = trim((string) $ord[$col]);
-                break;
-            }
-        }
-    }
-    if ($location === '') {
-        $location = 'Location not specified';
+    $loc = trim((string) ($row['franchise_address'] ?? $row['franchise_location'] ?? $row['branch_address'] ?? ($fRow['address'] ?? $fRow['location'] ?? $fRow['branch_address'] ?? '')));
+    if ($loc === '') {
+        $loc = 'City of Baybay, Leyte';
     }
 
     return [
         'id' => $fid,
         'name' => $name,
-        'location' => $location,
+        'location' => $loc,
     ];
 }
 
-function resolvePaymentMethod(?array $ord, ?array $reportRow = null): string
+function computeUniqueOrderCoords(int $orderId, string $address, float $baseLat, float $baseLng): array
 {
-    $methodKeys = [
-        'payment_method',
-        'payment_mode',
-        'pay_method',
-        'payment_gateway',
-        'payment_type',
-        'payment',
-        'method',
-    ];
+    $hash = crc32($orderId . '|' . strtolower(trim($address)));
+    $angle = (($hash % 3600) / 3600.0) * (2.0 * M_PI);
+    $radius = 0.0045 + ((($hash >> 8) % 1000) / 1000.0) * 0.0075;
+    $dLat = round($baseLat + ($radius * cos($angle)), 6);
+    $dLng = round($baseLng + ($radius * sin($angle)), 6);
+    return [$dLat, $dLng];
+}
 
-    $paymongoHintKeys = [
-        'paymongo_id',
-        'paymongo_intent_id',
-        'paymongo_payment_id',
-        'paymongo_source_id',
-        'checkout_id',
-        'payment_intent_id',
-    ];
+function buildCustomerOrderQueryParts(PDO $pdo, array $orderCols): array
+{
+    $selectParts = ['o.*'];
+    $joins = [];
 
-    foreach ([$ord, $reportRow] as $src) {
-        if (!is_array($src)) {
-            continue;
-        }
-        foreach ($paymongoHintKeys as $pk) {
-            if (!empty($src[$pk]) && trim((string) $src[$pk]) !== '') {
-                return 'PayMongo';
+    $usersCheck = $pdo->query("SHOW TABLES LIKE 'users'");
+    if ($usersCheck && $usersCheck->fetch()) {
+        $uColsStmt = $pdo->query("SHOW COLUMNS FROM users");
+        $uCols = array_column($uColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
+
+        $joinKey = null;
+        foreach (['user_id', 'customer_id'] as $cand) {
+            if (in_array($cand, $orderCols, true) && in_array($cand, $uCols, true)) {
+                $joinKey = $cand;
+                break;
             }
         }
-        foreach ($methodKeys as $k) {
-            if (!empty($src[$k])) {
-                $val = trim((string) $src[$k]);
-                $low = strtolower($val);
-                if ($val !== '' && !in_array($low, ['n/a', 'none', 'null', 'undefined', 'paid', 'unpaid', 'pending'], true)) {
-                    if (str_contains($low, 'paymongo')) {
-                        return 'PayMongo';
-                    }
-                    if ($low === 'cod' || str_contains($low, 'cash on delivery')) {
-                        return 'Cash on Delivery (COD)';
-                    }
-                    if ($low === 'gcash') {
-                        return 'GCash';
-                    }
-                    if ($low === 'maya' || $low === 'paymaya') {
-                        return 'Maya';
-                    }
-                    return $val;
+        if ($joinKey === null && in_array('user_id', $orderCols, true) && in_array('id', $uCols, true)) {
+            $joins[] = "LEFT JOIN users u ON o.user_id = u.id";
+        } elseif ($joinKey !== null) {
+            $joins[] = "LEFT JOIN users u ON o.{$joinKey} = u.{$joinKey}";
+        }
+
+        if (!empty($joins)) {
+            foreach (['name', 'full_name', 'first_name', 'last_name', 'username', 'phone', 'phone_number', 'contact_number', 'address'] as $uCol) {
+                if (in_array($uCol, $uCols, true)) {
+                    $selectParts[] = "u.{$uCol} AS u_{$uCol}";
                 }
             }
         }
     }
 
-    return 'PayMongo';
-}
-
-function computeUniqueOrderCoords(int $orderId, string $address, float $baseLat, float $baseLng): array
-{
-    $seed = crc32($orderId . '|' . strtolower(trim($address)));
-    $angle = (($seed % 3600) / 3600.0) * (2.0 * M_PI);
-    $radius = 0.0028 + ((($seed >> 12) % 85) / 100.0) * 0.012;
-
-    $lat = round($baseLat + ($radius * cos($angle)), 6);
-    $lng = round($baseLng + ($radius * sin($angle)), 6);
-
-    return [$lat, $lng];
-}
-
-function buildOrdersSelectWithCustomer(PDO $pdo, array $orderCols, string $alias = 'o'): array
-{
-    $joins = '';
-    $selects = ["{$alias}.*"];
-
-    $custFk = in_array('user_id', $orderCols, true)
-        ? 'user_id'
-        : (in_array('customer_id', $orderCols, true) ? 'customer_id' : null);
-
-    if ($custFk) {
-        $uCheck = $pdo->query("SHOW TABLES LIKE 'users'");
-        if ($uCheck && $uCheck->fetch()) {
-            $uColsStmt = $pdo->query("SHOW COLUMNS FROM users");
-            $uCols = array_column($uColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
-
-            $nameExprs = [];
-            foreach (['full_name', 'name', 'username', 'email'] as $uc) {
-                if (in_array($uc, $uCols, true)) {
-                    $nameExprs[] = "NULLIF(TRIM(u.{$uc}), '')";
+    $custCheck = $pdo->query("SHOW TABLES LIKE 'customers'");
+    if ($custCheck && $custCheck->fetch()) {
+        $cColsStmt = $pdo->query("SHOW COLUMNS FROM customers");
+        $cCols = array_column($cColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
+        if (in_array('customer_id', $orderCols, true) && in_array('id', $cCols, true)) {
+            $joins[] = "LEFT JOIN customers c ON o.customer_id = c.id";
+            foreach (['name', 'full_name', 'phone', 'contact_number', 'address'] as $cCol) {
+                if (in_array($cCol, $cCols, true)) {
+                    $selectParts[] = "c.{$cCol} AS c_{$cCol}";
                 }
-            }
-            if (!empty($nameExprs)) {
-                $joins .= " LEFT JOIN users u ON u.id = {$alias}.{$custFk}";
-                $selects[] = "COALESCE(" . implode(', ', $nameExprs) . ") AS joined_customer_name";
-            }
-            if (in_array('phone', $uCols, true)) {
-                $selects[] = "NULLIF(TRIM(u.phone), '') AS joined_customer_phone";
             }
         }
     }
 
     return [
-        'select' => implode(', ', $selects),
-        'joins' => $joins,
+        'select' => implode(', ', $selectParts),
+        'joins' => implode(' ', $joins),
     ];
 }
 
-const MAX_ACTIVE_DRIVER_ORDERS = 3;
+function getUserRecordInfo(PDO $pdo, int $userId): array
+{
+    $info = [
+        'exists' => false,
+        'name' => '',
+        'phone' => '',
+        'email' => '',
+        'role' => '',
+    ];
+    try {
+        $uCheck = $pdo->query("SHOW TABLES LIKE 'users'");
+        if (!$uCheck || !$uCheck->fetch()) {
+            return $info;
+        }
+        $uColsStmt = $pdo->query("SHOW COLUMNS FROM users");
+        $uCols = array_column($uColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
+        if (!in_array('id', $uCols, true)) {
+            return $info;
+        }
+
+        $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
+        $stmt->execute([$userId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return $info;
+        }
+
+        $info['exists'] = true;
+        foreach (['name', 'full_name', 'username', 'first_name'] as $nk) {
+            if (!empty($row[$nk])) {
+                $info['name'] = trim((string) $row[$nk]);
+                break;
+            }
+        }
+        foreach (['phone', 'phone_number', 'contact_number', 'contact_no', 'mobile', 'mobile_number'] as $pk) {
+            if (array_key_exists($pk, $row) && trim((string) $row[$pk]) !== '') {
+                $info['phone'] = trim((string) $row[$pk]);
+                break;
+            }
+        }
+        $info['email'] = trim((string) ($row['email'] ?? ''));
+        $info['role'] = strtolower(trim((string) ($row['role'] ?? $row['user_role'] ?? '')));
+    } catch (Throwable $ignored) {
+    }
+    return $info;
+}
+
+$readyOrders = [];
+$myActiveOrders = [];
+$myHistoryOrders = [];
+$notifications = [];
+$franchisesById = [];
+$monitoredOrder = null;
+$receiptOrder = null;
+$receiptItems = [];
+$itemsByOrderId = [];
+$receiptReportsByOrderId = [];
 $driverProfile = null;
+$driverRecordId = 0;
 $driverStatus = 'available';
 
 try {
+    if (!($pdo instanceof PDO)) {
+        throw new RuntimeException('Database connection is unavailable.');
+    }
+
+    $userRec = getUserRecordInfo($pdo, $userId);
+    if ($userName === '' && $userRec['name'] !== '') {
+        $userName = $userRec['name'];
+    }
+    if ($userName === '') {
+        $userName = 'Driver #' . $userId;
+    }
+    if ($userRole === '' && $userRec['role'] !== '') {
+        $userRole = $userRec['role'];
+    }
+
+    $driversCheck = $pdo->query("SHOW TABLES LIKE 'delivery_drivers'");
+    if (!$driversCheck || !$driversCheck->fetch()) {
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS delivery_drivers (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                user_id INT NOT NULL,
+                name VARCHAR(150) NOT NULL DEFAULT '',
+                phone VARCHAR(50) NOT NULL DEFAULT '',
+                status VARCHAR(30) NOT NULL DEFAULT 'available',
+                current_lat DECIMAL(10,6) NULL,
+                current_lng DECIMAL(10,6) NULL,
+                last_seen_at DATETIME NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_delivery_driver_user (user_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ");
+    }
+
+    $driverColsStmt = $pdo->query("SHOW COLUMNS FROM delivery_drivers");
+    $driverColsMeta = $driverColsStmt->fetchAll(PDO::FETCH_ASSOC);
+    $driverCols = array_column($driverColsMeta, 'Field');
+
     $stmt = $pdo->prepare("SELECT * FROM delivery_drivers WHERE user_id = ? LIMIT 1");
     $stmt->execute([$userId]);
     $driverProfile = $stmt->fetch(PDO::FETCH_ASSOC);
 
-    $colsStmt = $pdo->query("SHOW COLUMNS FROM delivery_drivers");
-    $driverCols = array_column($colsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
-
     if (!$driverProfile) {
-        $insertCols = ['user_id'];
-        $insertVals = [$userId];
+        $insertCols = [];
+        $insertPlaceholders = [];
+        $insertVals = [];
 
-        if (in_array('full_name', $driverCols, true)) {
-            $insertCols[] = 'full_name';
-            $insertVals[] = $userName;
+        $sessionPhone = trim((string) ($_SESSION['phone'] ?? $_SESSION['contact_number'] ?? $_SESSION['mobile'] ?? ''));
+        $resolvedPhone = $userRec['phone'] !== '' ? $userRec['phone'] : $sessionPhone;
+
+        foreach ($driverColsMeta as $colMeta) {
+            $field = (string) ($colMeta['Field'] ?? '');
+            $isNullable = strtoupper((string) ($colMeta['Null'] ?? 'YES')) === 'YES';
+            $hasDefault = array_key_exists('Default', $colMeta) && $colMeta['Default'] !== null;
+            $extra = strtolower((string) ($colMeta['Extra'] ?? ''));
+
+            if ($field === '' || str_contains($extra, 'auto_increment') || str_contains($extra, 'generated')) {
+                continue;
+            }
+
+            if ($field === 'user_id') {
+                $insertCols[] = 'user_id';
+                $insertPlaceholders[] = '?';
+                $insertVals[] = $userId;
+            } elseif (in_array($field, ['name', 'full_name', 'driver_name'], true)) {
+                $insertCols[] = $field;
+                $insertPlaceholders[] = '?';
+                $insertVals[] = $userName;
+            } elseif (in_array($field, ['phone', 'phone_number', 'contact_number', 'contact_no', 'mobile', 'mobile_number'], true)) {
+                if ($resolvedPhone !== '') {
+                    $insertCols[] = $field;
+                    $insertPlaceholders[] = '?';
+                    $insertVals[] = $resolvedPhone;
+                } elseif (!$isNullable && !$hasDefault) {
+                    $insertCols[] = $field;
+                    $insertPlaceholders[] = '?';
+                    $insertVals[] = '00000000000';
+                }
+            } elseif ($field === 'email' && $userRec['email'] !== '') {
+                $insertCols[] = 'email';
+                $insertPlaceholders[] = '?';
+                $insertVals[] = $userRec['email'];
+            } elseif ($field === 'status') {
+                $insertCols[] = 'status';
+                $insertPlaceholders[] = '?';
+                $insertVals[] = 'available';
+            } elseif (!$isNullable && !$hasDefault) {
+                $colType = strtolower((string) ($colMeta['Type'] ?? ''));
+                $insertCols[] = $field;
+                $insertPlaceholders[] = '?';
+                if (preg_match('/int|decimal|float|double/', $colType)) {
+                    $insertVals[] = 0;
+                } elseif (str_contains($colType, 'datetime') || str_contains($colType, 'timestamp')) {
+                    $insertVals[] = date('Y-m-d H:i:s');
+                } elseif (str_contains($colType, 'date')) {
+                    $insertVals[] = date('Y-m-d');
+                } else {
+                    $insertVals[] = '';
+                }
+            }
         }
-        if (in_array('status', $driverCols, true)) {
-            $insertCols[] = 'status';
-            $insertVals[] = 'available';
+
+        if (!empty($insertCols)) {
+            $insDriver = $pdo->prepare(
+                "INSERT INTO delivery_drivers (" . implode(', ', $insertCols) . ") VALUES (" . implode(', ', $insertPlaceholders) . ")"
+            );
+            $insDriver->execute($insertVals);
+            $stmt->execute([$userId]);
+            $driverProfile = $stmt->fetch(PDO::FETCH_ASSOC);
         }
-
-        $placeholders = implode(', ', array_fill(0, count($insertCols), '?'));
-        $ins = $pdo->prepare(
-            "INSERT INTO delivery_drivers (" . implode(', ', $insertCols) . ") VALUES (" . $placeholders . ")"
-        );
-        $ins->execute($insertVals);
-
-        $stmt->execute([$userId]);
-        $driverProfile = $stmt->fetch(PDO::FETCH_ASSOC);
     }
 
     $driverRecordId = (int) ($driverProfile['id'] ?? 0);
     $driverStatus = strtolower(trim((string) ($driverProfile['status'] ?? 'available')));
+    if ($driverStatus === '') {
+        $driverStatus = 'available';
+    }
 
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS delivery_receipt_reports (
             id INT AUTO_INCREMENT PRIMARY KEY,
             order_id INT NOT NULL,
-            franchise_id INT NOT NULL DEFAULT 0,
-            driver_id INT NOT NULL DEFAULT 0,
+            franchise_id INT NULL,
+            driver_id INT NULL,
             rider_user_id INT NULL,
-            rider_name VARCHAR(150) NOT NULL,
-            customer_name VARCHAR(150) NOT NULL,
-            customer_phone VARCHAR(60) NULL,
-            delivery_address TEXT NOT NULL,
-            payment_method VARCHAR(100) NULL,
-            total_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            customer_name VARCHAR(150) NOT NULL DEFAULT '',
+            delivery_address VARCHAR(255) NOT NULL DEFAULT '',
+            total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
             receipt_note TEXT NULL,
             sent_to_franchise TINYINT(1) NOT NULL DEFAULT 1,
-            sent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE KEY uq_order_receipt (order_id)
+            sent_at DATETIME NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_receipt_order (order_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     ");
 
-    $repColsStmt = $pdo->query("SHOW COLUMNS FROM delivery_receipt_reports");
-    $repCols = array_column($repColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
-    if (!in_array('franchise_id', $repCols, true)) {
-        $pdo->exec("ALTER TABLE delivery_receipt_reports ADD COLUMN franchise_id INT NOT NULL DEFAULT 0 AFTER order_id");
-    }
+    $notifCheck = $pdo->query("SHOW TABLES LIKE 'driver_notifications'");
+    $hasNotifTable = $notifCheck && $notifCheck->fetch();
 
-    $validRiderUserId = null;
-    if ($userId > 0) {
-        $uCheck = $pdo->query("SHOW TABLES LIKE 'users'");
-        if ($uCheck && $uCheck->fetch()) {
-            $uStmt = $pdo->prepare("SELECT id FROM users WHERE id = ? LIMIT 1");
-            $uStmt->execute([$userId]);
-            if ($uStmt->fetchColumn()) {
-                $validRiderUserId = $userId;
-            }
-        } else {
-            $validRiderUserId = $userId;
-        }
-    }
-
-    $orderColsStmt = $pdo->query("SHOW COLUMNS FROM orders");
-    $orderCols = array_column($orderColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
+    $ordersColsStmt = $pdo->query("SHOW COLUMNS FROM orders");
+    $orderCols = array_column($ordersColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
     $hasDriverId = in_array('driver_id', $orderCols, true);
     $hasRiderId = in_array('rider_id', $orderCols, true);
     $hasDriverLat = in_array('driver_lat', $orderCols, true);
     $hasDriverLng = in_array('driver_lng', $orderCols, true);
     $hasGpsUpdated = in_array('gps_updated_at', $orderCols, true);
-    $hasDeliveredAt = in_array('delivered_at', $orderCols, true);
-    $hasRiderMessage = in_array('rider_message', $orderCols, true);
+    $custQueryParts = buildCustomerOrderQueryParts($pdo, $orderCols);
 
-    $custQueryParts = buildOrdersSelectWithCustomer($pdo, $orderCols, 'o');
+    $validRiderUserId = null;
+    if ($hasRiderId && $userId > 0) {
+        $riderFkStmt = $pdo->query("
+            SELECT REFERENCED_TABLE_NAME
+            FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'orders'
+              AND COLUMN_NAME = 'rider_id'
+              AND REFERENCED_TABLE_NAME IS NOT NULL
+            LIMIT 1
+        ");
+        $refTable = $riderFkStmt ? (string) ($riderFkStmt->fetchColumn() ?: '') : '';
+        if ($refTable === 'delivery_drivers') {
+            if ($driverRecordId > 0) {
+                $chkDrv = $pdo->prepare("SELECT id FROM delivery_drivers WHERE id = ? LIMIT 1");
+                $chkDrv->execute([$driverRecordId]);
+                if ($chkDrv->fetch()) {
+                    $validRiderUserId = $driverRecordId;
+                }
+            }
+        } else {
+            $chkUsr = $pdo->prepare("SELECT id FROM users WHERE id = ? LIMIT 1");
+            $chkUsr->execute([$userId]);
+            if ($chkUsr->fetch()) {
+                $validRiderUserId = $userId;
+            }
+        }
+    }
 
     $ownerConds = [];
     $ownerMatchParams = [];
@@ -405,117 +506,68 @@ try {
         $ownerConds[] = "o.driver_id = ?";
         $ownerMatchParams[] = $driverRecordId;
     }
-    if ($hasRiderId && $userId > 0) {
+    if ($hasRiderId && $validRiderUserId !== null) {
         $ownerConds[] = "o.rider_id = ?";
-        $ownerMatchParams[] = $userId;
+        $ownerMatchParams[] = $validRiderUserId;
     }
     $ownerMatchSql = !empty($ownerConds) ? ('(' . implode(' OR ', $ownerConds) . ')') : '';
 
-    $hasNotifTable = false;
-    $notifCheck = $pdo->query("SHOW TABLES LIKE 'driver_notifications'");
-    if ($notifCheck && $notifCheck->fetch()) {
-        $hasNotifTable = true;
-    }
-
-    $saveFranchiseReceipt = function (array $ordRow, string $note) use (
-        $pdo,
-        $driverRecordId,
-        $validRiderUserId,
-        $userName,
-        $hasRiderMessage,
-        $ownerMatchSql,
-        $ownerMatchParams,
-        $hasNotifTable
-    ): array {
-        $orderId = (int) ($ordRow['id'] ?? 0);
-        $franchiseId = resolveOrderFranchiseId($ordRow);
+    $saveFranchiseReceipt = static function (array $ordRow, string $note) use ($pdo, $driverRecordId, $userId, $franchisesById): array {
+        $oid = (int) ($ordRow['id'] ?? 0);
+        $fInfo = resolveFranchiseInfo($ordRow, $franchisesById);
+        $fid = (int) $fInfo['id'];
         $custName = resolveCustomerName($ordRow);
-        $custPhone = resolveCustomerPhone($ordRow);
         $delivAddr = resolveOrderAddress($ordRow);
-        $payMethod = resolvePaymentMethod($ordRow);
         $ordTotal = (float) ($ordRow['total_amount'] ?? 0);
+        $nowStr = date('Y-m-d H:i:s');
 
-        $repIns = $pdo->prepare("
-            INSERT INTO delivery_receipt_reports (
-                order_id, franchise_id, driver_id, rider_user_id, rider_name,
-                customer_name, customer_phone, delivery_address,
-                payment_method, total_amount, receipt_note, sent_to_franchise, sent_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())
+        $insRep = $pdo->prepare("
+            INSERT INTO delivery_receipt_reports
+                (order_id, franchise_id, driver_id, rider_user_id, customer_name, delivery_address, total_amount, receipt_note, sent_to_franchise, sent_at)
+            VALUES
+                (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             ON DUPLICATE KEY UPDATE
                 franchise_id = VALUES(franchise_id),
                 driver_id = VALUES(driver_id),
-                rider_name = VALUES(rider_name),
+                rider_user_id = VALUES(rider_user_id),
                 customer_name = VALUES(customer_name),
-                customer_phone = VALUES(customer_phone),
                 delivery_address = VALUES(delivery_address),
-                payment_method = VALUES(payment_method),
                 total_amount = VALUES(total_amount),
                 receipt_note = VALUES(receipt_note),
                 sent_to_franchise = 1,
-                sent_at = NOW()
+                sent_at = VALUES(sent_at)
         ");
-        $repIns->execute([
-            $orderId,
-            $franchiseId,
-            $driverRecordId,
-            $validRiderUserId,
-            $userName,
+        $insRep->execute([
+            $oid,
+            $fid > 0 ? $fid : null,
+            $driverRecordId > 0 ? $driverRecordId : null,
+            $userId > 0 ? $userId : null,
             $custName,
-            $custPhone,
             $delivAddr,
-            $payMethod,
             $ordTotal,
             $note,
+            $nowStr,
         ]);
 
-        if ($hasRiderMessage && $ownerMatchSql !== '') {
-            $pdo->prepare("UPDATE orders o SET o.rider_message = ? WHERE o.id = ? AND {$ownerMatchSql}")
-                ->execute(array_merge([$note, $orderId], $ownerMatchParams));
-        }
-
-        if ($hasNotifTable) {
-            $fLabel = $franchiseId > 0 ? "Franchise #{$franchiseId}" : "Franchise";
-            $pdo->prepare("INSERT INTO driver_notifications (driver_id, order_id, message, is_read) VALUES (?, ?, ?, 1)")
-                ->execute([$driverRecordId, $orderId, "Receipt sent & order marked Delivered ({$fLabel}): {$note}"]);
-        }
-
-        return [
-            'franchise_id' => $franchiseId,
-            'customer_name' => $custName,
-            'delivery_address' => $delivAddr,
-            'payment_method' => $payMethod,
-        ];
+        return ['franchise_id' => $fid, 'sent_at' => $nowStr];
     };
 
-    $markOrderDeliveredAndSyncDriver = function (int $orderId, string $note) use (
-        $pdo,
-        $hasDeliveredAt,
-        $hasRiderMessage,
-        $ownerMatchSql,
-        $ownerMatchParams,
-        $driverCols,
-        $driverRecordId,
-        &$driverStatus
-    ): int {
-        if ($ownerMatchSql === '') {
-            return 0;
-        }
-
+    $markOrderDeliveredAndSyncDriver = static function (int $orderId, string $note) use ($pdo, $ownerMatchSql, $ownerMatchParams, $driverCols, $driverRecordId, &$driverStatus, $hasNotifTable, $userName): int {
         $deliveredStatusVal = resolveAllowedOrderStatusValue($pdo, 'Delivered');
-        $delSets = ["o.status = ?"];
-        $delParams = [$deliveredStatusVal];
-        if ($hasDeliveredAt) {
-            $delSets[] = "o.delivered_at = NOW()";
-        }
-        if ($hasRiderMessage) {
-            $delSets[] = "o.rider_message = ?";
-            $delParams[] = $note;
-        }
-        $delParams[] = $orderId;
-        $delParams = array_merge($delParams, $ownerMatchParams);
+        $updOrd = $pdo->prepare("UPDATE orders o SET o.status = ? WHERE o.id = ? AND {$ownerMatchSql}");
+        $updOrd->execute(array_merge([$deliveredStatusVal, $orderId], $ownerMatchParams));
 
-        $updDel = $pdo->prepare("UPDATE orders o SET " . implode(', ', $delSets) . " WHERE o.id = ? AND {$ownerMatchSql}");
-        $updDel->execute($delParams);
+        if ($hasNotifTable) {
+            $insNotif = $pdo->prepare("
+                INSERT INTO driver_notifications (driver_id, order_id, message, is_read)
+                VALUES (?, ?, ?, 0)
+            ");
+            $insNotif->execute([
+                $driverRecordId > 0 ? $driverRecordId : null,
+                $orderId,
+                "Order #{$orderId} na-deliver na ni {$userName}. {$note}",
+            ]);
+        }
 
         $remStmt = $pdo->prepare("SELECT o.status FROM orders o WHERE {$ownerMatchSql}");
         $remStmt->execute($ownerMatchParams);
