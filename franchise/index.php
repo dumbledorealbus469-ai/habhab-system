@@ -232,6 +232,18 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
             touch-action: manipulation;
         }
 
+        .dashboard-icon {
+            display: block;
+            width: 1em;
+            height: 1em;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 1.8;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            flex: 0 0 auto;
+        }
+
         a:focus-visible,
         button:focus-visible {
             outline: 2px solid var(--accent);
@@ -797,11 +809,11 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
                     <small>HABHAB / FRANCHISE</small>
                     <?php if ($franchise_status === 'pending'): ?>
                         <span class="store-badge is-pending">
-                            <i class="fas fa-hourglass-half"></i> Pending
+                            <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12M6 21h12M7 3c0 4 2 6 5 9-3 3-5 5-5 9m10-18c0 4-2 6-5 9 3 3 5 5 5 9"/></svg> Pending
                         </span>
                     <?php else: ?>
                         <span class="store-badge is-approved">
-                            <i class="fas fa-circle-check"></i> <?= htmlspecialchars($franchise_status !== '' ? $franchise_status : 'Active', ENT_QUOTES, 'UTF-8') ?>
+                            <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg> <?= htmlspecialchars($franchise_status !== '' ? $franchise_status : 'Active', ENT_QUOTES, 'UTF-8') ?>
                         </span>
                     <?php endif; ?>
                 </div>
@@ -817,14 +829,14 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
 
                 <?php if ($franchise_address !== ''): ?>
                     <div class="welcome-address">
-                        <i class="fas fa-location-dot"></i>
+                        <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
                         <span><?= htmlspecialchars($franchise_address, ENT_QUOTES, 'UTF-8') ?></span>
                     </div>
                 <?php endif; ?>
             </div>
 
             <div class="brand-mark">
-                <i class="fas fa-store"></i>
+                <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18l-1.5-6h-15L3 10Z"/><path d="M5 10v10h14V10M9 20v-6h6v6M3 10a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/></svg>
             </div>
 
         </section>
@@ -833,7 +845,7 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
         <?php if ($franchise_status === 'pending'): ?>
 
             <div class="status-alert">
-                <i class="fas fa-hourglass-half"></i>
+                <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12M6 21h12M7 3c0 4 2 6 5 9-3 3-5 5-5 9m10-18c0 4-2 6-5 9 3 3 5 5 5 9"/></svg>
 
                 <div>
                     <strong>Application Under Review</strong>
@@ -858,7 +870,7 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
 
                 <div class="stat-top">
                     <div class="stat-icon">
-                        <i class="fas fa-receipt"></i>
+                        <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18l-3-2-4 2-4-2-3 2V3Z"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>
                     </div>
                 </div>
 
@@ -872,7 +884,7 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
                     Total orders received
                 </div>
 
-                <i class="fas fa-receipt stat-decoration"></i>
+                <svg class="dashboard-icon stat-decoration" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18l-3-2-4 2-4-2-3 2V3Z"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>
 
             </div>
 
@@ -881,7 +893,7 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
 
                 <div class="stat-top">
                     <div class="stat-icon">
-                        <i class="fas fa-clock"></i>
+                        <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
                     </div>
                 </div>
 
@@ -895,7 +907,7 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
                     Waiting for confirmation
                 </div>
 
-                <i class="fas fa-clock stat-decoration"></i>
+                <svg class="dashboard-icon stat-decoration" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
 
             </div>
 
@@ -904,7 +916,7 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
 
                 <div class="stat-top">
                     <div class="stat-icon">
-                        <i class="fas fa-wallet"></i>
+                        <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H20v16H6.5A2.5 2.5 0 0 1 4 17.5v-11Z"/><path d="M4 7h16M15 13h5"/><circle cx="15" cy="13" r=".7"/></svg>
                     </div>
                 </div>
 
@@ -918,7 +930,7 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
                     Excludes cancelled orders
                 </div>
 
-                <i class="fas fa-wallet stat-decoration"></i>
+                <svg class="dashboard-icon stat-decoration" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H20v16H6.5A2.5 2.5 0 0 1 4 17.5v-11Z"/><path d="M4 7h16M15 13h5"/><circle cx="15" cy="13" r=".7"/></svg>
 
             </div>
 
@@ -935,31 +947,31 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
             <!-- Categories -->
             <a href="manage_categories.php" class="action-card">
                 <div class="action-icon">
-                    <i class="fas fa-layer-group"></i>
+                    <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></svg>
                 </div>
                 <h3>Mga Kategorya</h3>
                 <p>Organize your food categories to keep your menu neat.</p>
-                <i class="fas fa-arrow-right action-arrow"></i>
+                <svg class="dashboard-icon action-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
             </a>
 
             <!-- Menu -->
             <a href="my_menu.php" class="action-card">
                 <div class="action-icon">
-                    <i class="fas fa-utensils"></i>
+                    <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v7M9 3v7M6 7h3M7.5 10v11M16 3v18M16 3c2 2 3 5 3 8v1h-3"/></svg>
                 </div>
                 <h3>Aking Menu</h3>
                 <p>Add food items, update prices, and manage availability.</p>
-                <i class="fas fa-arrow-right action-arrow"></i>
+                <svg class="dashboard-icon action-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
             </a>
 
             <!-- Orders -->
             <a href="orders.php" class="action-card">
                 <div class="action-icon">
-                    <i class="fas fa-box-open"></i>
+                    <svg class="dashboard-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M8 5l9 4"/></svg>
                 </div>
                 <h3>Mga Order</h3>
                 <p>View incoming customer orders and update status.</p>
-                <i class="fas fa-arrow-right action-arrow"></i>
+                <svg class="dashboard-icon action-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
             </a>
 
         </section>

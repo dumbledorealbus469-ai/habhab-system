@@ -85,6 +85,18 @@ if ($role === 'customer' && isset($_SESSION['cart']) && is_array($_SESSION['cart
     transition: transform 0.2s ease, border-color 0.2s ease;
 }
 
+.hh-icon-svg {
+    display: block;
+    width: 1em;
+    height: 1em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex: 0 0 auto;
+}
+
 .hh-brand:hover .hh-brand-badge {
     transform: translateY(-1px);
     border-color: #d2ad7b;
@@ -251,7 +263,7 @@ if ($role === 'customer' && isset($_SESSION['cart']) && is_array($_SESSION['cart
             aria-label="HABHAB Home"
             onclick="window.location.href='<?= $baseUrlSafe ?>index.php';">
             <span class="hh-brand-badge" aria-hidden="true">
-                <i class="fa-solid fa-utensils"></i>
+                <svg class="hh-icon-svg" viewBox="0 0 24 24"><path d="M6 3v7M9 3v7M6 7h3M7.5 10v11M16 3v18M16 3c2 2 3 5 3 8v1h-3"/></svg>
             </span>
             <span>HAB<span class="hh-brand-dot">HAB</span></span>
         </button>
@@ -316,7 +328,7 @@ if ($role === 'customer' && isset($_SESSION['cart']) && is_array($_SESSION['cart
                 <?php endif; ?>
 
                 <span class="hh-user-pill">
-                    <i class="fa-regular fa-user"></i>
+                    <svg class="hh-icon-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 21v-1.5a7.5 7.5 0 0 1 15 0V21Z"/></svg>
                     <?= htmlspecialchars($userName, ENT_QUOTES, 'UTF-8') ?>
                 </span>
 
