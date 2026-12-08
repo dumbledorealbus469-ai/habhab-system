@@ -30,7 +30,7 @@ if (is_file($__pmConfigFile)) {
     require_once $__pmExampleFile;
 }
 
-// Opsyonal: ilagay dito ang tunay mong secret key kung wala sa Render Environment
+// Palitan ito ng tunay mong sk_test_... o sk_live_... key (o ilagay sa Render Environment)
 $__pmFallbackKey = 'sk_test_DAnY85PGi6mdKL4Z75WBFFhR';
 
 // Kunin ang PAYMONGO_SECRET_KEY mula sa constant, Render environment variables, o fallback
@@ -57,7 +57,7 @@ if (!defined('PAYMONGO_WEBHOOK_SECRET')) {
 }
 
 if (!defined('PAYMONGO_PAYMENT_METHODS')) {
-    define('PAYMONGO_PAYMENT_METHODS', []);
+    define('PAYMONGO_PAYMENT_METHODS', ['gcash', 'paymaya', 'card']);
 }
 
 if (!defined('APP_BASE_URL')) {
@@ -87,6 +87,7 @@ if (!defined('PAYMONGO_CONFIGURED')) {
         $__pmKey !== ''
         && strpos($__pmKey, 'REPLACE_WITH_YOUR') === false
         && stripos($__pmKey, 'EXAMPLE') === false
+        && strpos($__pmKey, '.....') === false
         && (pm_str_starts_with($__pmKey, 'sk_test_') || pm_str_starts_with($__pmKey, 'sk_live_'))
     );
 }
@@ -171,23 +172,22 @@ if (!class_exists('PayMongo')) {
 
         public static function createCheckoutSession(array $args): ?array
         {
-            $attributes = [
-                'line_items'         => $args['line_items'],
-                'success_url'        => $args['success_url'],
-                'cancel_url'         => $args['cancel_url'],
-                'reference_number'   => $args['reference_number'] ?? null,
-                'description'        => $args['description'] ?? 'HABHAB order',
-                'send_email_receipt' => false,
-                'show_line_items'    => true,
-                'show_description'   => true,
-            ];
-
             $methods = $args['payment_method_types']
-                ?? (defined('PAYMONGO_PAYMENT_METHODS') && is_array(PAYMONGO_PAYMENT_METHODS) ? PAYMONGO_PAYMENT_METHODS : []);
+                ?? (defined('PAYMONGO_PAYMENT_METHODS') && is_array(PAYMONGO_PAYMENT_METHODS) && !empty(PAYMONGO_PAYMENT_METHODS)
+                    ? PAYMONGO_PAYMENT_METHODS
+                    : ['gcash', 'paymaya', 'card']);
 
-            if (!empty($methods)) {
-                $attributes['payment_method_types'] = $methods;
-            }
+            $attributes = [
+                'line_items'           => $args['line_items'],
+                'payment_method_types' => $methods,
+                'success_url'          => $args['success_url'],
+                'cancel_url'           => $args['cancel_url'],
+                'reference_number'     => $args['reference_number'] ?? null,
+                'description'          => $args['description'] ?? 'HABHAB order',
+                'send_email_receipt'   => false,
+                'show_line_items'      => true,
+                'show_description'     => true,
+            ];
 
             if (!empty($args['metadata'])) {
                 $attributes['metadata'] = $args['metadata'];
