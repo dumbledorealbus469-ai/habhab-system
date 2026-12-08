@@ -908,7 +908,7 @@ $franchise_address = trim((string)($franchise['address'] ?? $franchise['location
                     </div>
                 </div>
 
-                <div class="stat-label">Kabuuang Kita</div>
+                <div class="stat-label">Kabuhoang Kita</div>
 
                 <div class="stat-number">
                     ₱<?= number_format($earnings, 2) ?>
