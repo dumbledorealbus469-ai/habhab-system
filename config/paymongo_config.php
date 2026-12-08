@@ -1,10 +1,17 @@
 <?php
-$envSecret = getenv('PAYMONGO_SECRET_KEY') ?: ($_ENV['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? ($_SERVER['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? ''));
+// Ilagay ang actual key mo rito kung gusto mo ng direct fallback sa code (mas mainam sa Render Environment tab)
+$fallbackSecret = '';
+
+$envSecret = getenv('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')
+    ?: ($_ENV['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? ($_SERVER['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? $fallbackSecret));
+
 if (!defined('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')) {
     define('sk_test_DAnY85PGi6mdKL4Z75WBFFhR', is_string($envSecret) ? trim($envSecret) : '');
 }
 
-$envWebhook = getenv('PAYMONGO_WEBHOOK_SECRET') ?: ($_ENV['PAYMONGO_WEBHOOK_SECRET'] ?? ($_SERVER['PAYMONGO_WEBHOOK_SECRET'] ?? ''));
+$envWebhook = getenv('PAYMONGO_WEBHOOK_SECRET')
+    ?: ($_ENV['PAYMONGO_WEBHOOK_SECRET'] ?? ($_SERVER['PAYMONGO_WEBHOOK_SECRET'] ?? ''));
+
 if (!defined('PAYMONGO_WEBHOOK_SECRET')) {
     define('PAYMONGO_WEBHOOK_SECRET', is_string($envWebhook) ? trim($envWebhook) : '');
 }
@@ -14,7 +21,9 @@ if (!defined('PAYMONGO_PAYMENT_METHODS')) {
 }
 
 if (!defined('APP_BASE_URL')) {
-    $envBaseUrl = getenv('APP_BASE_URL') ?: ($_ENV['APP_BASE_URL'] ?? ($_SERVER['APP_BASE_URL'] ?? ''));
+    $envBaseUrl = getenv('APP_BASE_URL')
+        ?: ($_ENV['APP_BASE_URL'] ?? ($_SERVER['APP_BASE_URL'] ?? ''));
+
     if (is_string($envBaseUrl) && trim($envBaseUrl) !== '') {
         define('APP_BASE_URL', rtrim(trim($envBaseUrl), '/'));
     } else {
