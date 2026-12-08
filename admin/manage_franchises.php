@@ -763,29 +763,26 @@ foreach ($franchises as $f) {
                     $statusIcon = $statusIcons[$status] ?? 'fa-circle-info';
 
                     $rawDoc = trim((string) (
-                        $f['business_permit_path']
-                        ?? $f['business_document']
-                        ?? $f['proof_document']
-                        ?? $f['document']
-                        ?? $f['permit_file']
-                        ?? $f['document_path']
-                        ?? ''
+                        ($f['business_permit_path'] ?? '')
+                        ?: ($f['business_document'] ?? '')
+                        ?: ($f['proof_document'] ?? '')
+                        ?: ($f['document'] ?? '')
+                        ?: ($f['permit_file'] ?? '')
+                        ?: ($f['document_path'] ?? '')
                     ));
 
                     $docUrl = '';
                     $docExt = '';
                     if ($rawDoc !== '') {
-                        $cleanDoc = ltrim($rawDoc, '/');
-                        if (strpos($cleanDoc, '../') === 0) {
-                            $cleanDoc = substr($cleanDoc, 3);
-                        }
+                        $docUrl = 'view_franchise_proof.php?id=' . (int) ($f['id'] ?? 0);
 
-                        if (strpos($cleanDoc, '/') === false) {
-                            $docUrl = '../uploads/franchise_docs/' . $cleanDoc;
+                        if (preg_match('/^data:(application\/pdf|image\/(?:jpeg|png|webp));base64,/i', $rawDoc, $mimeMatch)) {
+                            $docExt = strtolower($mimeMatch[1]) === 'application/pdf'
+                                ? 'pdf'
+                                : (strtolower(substr($mimeMatch[1], 6)) === 'jpeg' ? 'jpg' : strtolower(substr($mimeMatch[1], 6)));
                         } else {
-                            $docUrl = '../' . $cleanDoc;
+                            $docExt = strtolower(pathinfo(parse_url($rawDoc, PHP_URL_PATH) ?: $rawDoc, PATHINFO_EXTENSION));
                         }
-                        $docExt = strtolower(pathinfo($docUrl, PATHINFO_EXTENSION));
                     }
                 ?>
                 <article class="franchise-card">
