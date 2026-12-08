@@ -1,13 +1,12 @@
 <?php
 /**
  * config/paymongo_config.php
- * Binabasa ang PAYMONGO_SECRET_KEY at APP_BASE_URL mula sa Environment Variables
- * (o sa define() fallback kung naka-local).
+ * PayMongo-only payment configuration (walang GCash, PayMaya, QR code, o Card channels).
  */
 
 $envSecret = getenv('sk_test_DAnY85PGi6mdKL4Z75WBFFhR') ?: ($_ENV['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? '');
-if (!defined('PAYMONGO_SECRET_KEY')) {
-    define('PAYMONGO_SECRET_KEY', is_string($envSecret) ? trim($envSecret) : '');
+if (!defined('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')) {
+    define('sk_test_DAnY85PGi6mdKL4Z75WBFFhR', is_string($envSecret) ? trim($envSecret) : '');
 }
 
 $envWebhook = getenv('PAYMONGO_WEBHOOK_SECRET') ?: ($_ENV['PAYMONGO_WEBHOOK_SECRET'] ?? '');
@@ -15,8 +14,9 @@ if (!defined('PAYMONGO_WEBHOOK_SECRET')) {
     define('PAYMONGO_WEBHOOK_SECRET', is_string($envWebhook) ? trim($envWebhook) : '');
 }
 
+// Tinanggal ang gcash, paymaya, qrph/qrcode, at card
 if (!defined('PAYMONGO_PAYMENT_METHODS')) {
-    define('PAYMONGO_PAYMENT_METHODS', ['qrph', 'gcash', 'paymaya', 'card']);
+    define('PAYMONGO_PAYMENT_METHODS', []);
 }
 
 if (!defined('APP_BASE_URL')) {
