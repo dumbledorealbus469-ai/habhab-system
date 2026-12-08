@@ -56,5 +56,6 @@ p { color: #aaa; font-size: 14px; line-height: 1.6; }
     <a class="btn btn-primary" href="checkout.php?franchise_id=<?= $franchise_id ?>"><i class="fa-solid fa-rotate-left"></i> Balik sa Checkout</a>
     <a class="btn btn-ghost" href="cart.php"><i class="fa-solid fa-basket-shopping"></i> Balik sa Cart</a>
 </div>
+<script src="../assets/js/icon-fallback.js" defer></script>
 </body>
 </html>

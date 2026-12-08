@@ -374,3 +374,4 @@ if ($role === 'customer' && isset($_SESSION['cart']) && is_array($_SESSION['cart
     }
 })();
 </script>
+<script src="<?= $baseUrlSafe ?>assets/js/icon-fallback.js" defer></script>

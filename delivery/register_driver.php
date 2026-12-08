@@ -88,5 +88,6 @@ button:hover { background: #1d4ed8; }
     </form>
 </div>
 
+<script src="../assets/js/icon-fallback.js" defer></script>
 </body>
 </html>

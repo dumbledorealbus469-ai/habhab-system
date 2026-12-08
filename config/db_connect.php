@@ -1,11 +1,11 @@
 <?php
 
 $databaseUrl = trim((string) (getenv('DATABASE_URL') ?: getenv('MYSQL_URL') ?: getenv('DB_URL') ?: ''));
-$host = trim((string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: ''));
-$port = trim((string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: '3306'));
-$dbname = trim((string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: ''));
-$username = trim((string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: ''));
-$password = (string) (getenv('DB_PASSWORD') ?: getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: '');
+$host = trim((string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: getenv('MYSQL_ADDON_HOST') ?: ''));
+$port = trim((string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: getenv('MYSQL_ADDON_PORT') ?: '3306'));
+$dbname = trim((string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: getenv('MYSQL_ADDON_DB') ?: ''));
+$username = trim((string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: getenv('MYSQL_ADDON_USER') ?: ''));
+$password = (string) (getenv('DB_PASSWORD') ?: getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: getenv('MYSQL_ADDON_PASSWORD') ?: '');
 
 $dsn = '';
 if ($databaseUrl !== '') {

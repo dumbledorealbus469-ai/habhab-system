@@ -3749,5 +3749,6 @@ th {
     }
 })();
 </script>
+<script src="../assets/js/icon-fallback.js" defer></script>
 </body>
 </html>

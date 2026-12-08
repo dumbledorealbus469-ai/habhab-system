@@ -125,5 +125,6 @@ h1 { font-size: 24px; font-weight: 800; margin-bottom: 10px; }
     </div>
 </div>
 
+<script src="../assets/js/icon-fallback.js" defer></script>
 </body>
 </html>

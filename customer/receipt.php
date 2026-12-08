@@ -413,5 +413,6 @@ if ($downloadType === 'txt' || $downloadType === 'csv') {
             if (fmt === 'png') setTimeout(saveAsPNG, 400);
         });
     </script>
+<script src="../assets/js/icon-fallback.js" defer></script>
 </body>
 </html>

@@ -761,6 +761,7 @@ body {
 
 </main>
 
+<script src="../assets/js/icon-fallback.js" defer></script>
 </body>
 </html>
 <?php ob_end_flush(); 

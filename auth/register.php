@@ -918,6 +918,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 </script>
 
+<script src="../assets/js/icon-fallback.js" defer></script>
 </body>
 </html>
 <?php ob_end_flush(); ?>

@@ -697,5 +697,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['send_receipt_to_franc
     </div>
 
 </div>
+<script src="../assets/js/icon-fallback.js" defer></script>
 </body>
 </html>
