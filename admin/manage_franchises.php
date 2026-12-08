@@ -42,7 +42,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             header("Location: manage_franchises.php?msg=blocked");
             exit;
         } catch (PDOException $e) {
-            error_log($e->getMessage());
+            error_log('Block franchise error: ' . $e->getMessage());
             $error = "❌ Error blocking franchise.";
         }
     } elseif ($action === 'unblock' || $action === 'activate') {
@@ -52,7 +52,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             header("Location: manage_franchises.php?msg=unblocked");
             exit;
         } catch (PDOException $e) {
-            error_log($e->getMessage());
+            error_log('Unblock franchise error: ' . $e->getMessage());
             $error = "❌ Error unblocking franchise.";
         }
     } elseif ($action === 'delete') {
@@ -73,7 +73,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             header("Location: manage_franchises.php?msg=deleted");
             exit;
         } catch (PDOException $e) {
-            error_log($e->getMessage());
+            error_log('Delete franchise error: ' . $e->getMessage());
             $error = "❌ Error deleting franchise.";
         }
     } elseif (in_array($action, ['approve', 'reject'], true)) {
@@ -89,7 +89,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 $error = "⚠️ Franchise could not be found.";
             }
         } catch (PDOException $e) {
-            error_log($e->getMessage());
+            error_log('Update franchise status error: ' . $e->getMessage());
             $error = "⚠️ Unable to update the franchise status. Please try again.";
         }
     }
@@ -144,7 +144,7 @@ foreach ($franchises as $f) {
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
     <style>
-        * { box-sizing: border-box; }
+        *, *::before, *::after { box-sizing: border-box; }
         body {
             margin: 0;
             background: #0b0b0b;
