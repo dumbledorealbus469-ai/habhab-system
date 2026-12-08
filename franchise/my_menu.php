@@ -24,11 +24,89 @@ if (!$franchise) {
     exit;
 }
 
-$upload_dir = __DIR__ . '/../uploads/menu/';
-$upload_url = '../uploads/menu/';
+// Primary upload directory
+$primary_upload_dir = __DIR__ . '/../uploads/menu/';
+$primary_upload_url = '../uploads/menu/';
 
-if (!is_dir($upload_dir)) {
-    @mkdir($upload_dir, 0777, true);
+// Fallback writable directory (e.g., /tmp on Render)
+$tmp_base = rtrim(sys_get_temp_dir(), '/\\') . '/habhab_uploads/menu/';
+
+$active_upload_dir = $primary_upload_dir;
+$using_tmp_dir = false;
+
+if (!is_dir($primary_upload_dir)) {
+    @mkdir($primary_upload_dir, 0777, true);
+}
+if (is_dir($primary_upload_dir) && !is_writable($primary_upload_dir)) {
+    @chmod($primary_upload_dir, 0777);
+}
+
+if (!is_dir($primary_upload_dir) || !is_writable($primary_upload_dir)) {
+    if (!is_dir($tmp_base)) {
+        @mkdir($tmp_base, 0777, true);
+    }
+    if (is_dir($tmp_base) && !is_writable($tmp_base)) {
+        @chmod($tmp_base, 0777);
+    }
+    if (is_dir($tmp_base) && is_writable($tmp_base)) {
+        $active_upload_dir = $tmp_base;
+        $using_tmp_dir = true;
+    }
+}
+
+// Helper to resolve image path across primary and fallback directories
+$find_image_path = function (?string $filename) use ($primary_upload_dir, $tmp_base): ?string {
+    if (empty($filename)) {
+        return null;
+    }
+    $clean = basename($filename);
+    if ($clean === '') {
+        return null;
+    }
+    $p1 = $primary_upload_dir . $clean;
+    if (is_file($p1)) {
+        return $p1;
+    }
+    $p2 = $tmp_base . $clean;
+    if (is_file($p2)) {
+        return $p2;
+    }
+    return null;
+};
+
+// Helper to build image src URL
+$get_image_url = function (string $filename) use ($primary_upload_dir, $primary_upload_url): string {
+    $clean = basename($filename);
+    if (is_file($primary_upload_dir . $clean)) {
+        return $primary_upload_url . rawurlencode($clean);
+    }
+    return 'my_menu.php?serve_img=' . rawurlencode($clean);
+};
+
+// Serve image if stored in fallback temp folder
+if (isset($_GET['serve_img']) && $_GET['serve_img'] !== '') {
+    $img_file = $find_image_path((string)$_GET['serve_img']);
+    if ($img_file && is_file($img_file)) {
+        $mime = 'image/jpeg';
+        if (function_exists('finfo_open')) {
+            $fi = finfo_open(FILEINFO_MIME_TYPE);
+            if ($fi) {
+                $detected = finfo_file($fi, $img_file);
+                if ($detected) {
+                    $mime = $detected;
+                }
+                finfo_close($fi);
+            }
+        }
+        ob_end_clean();
+        header('Content-Type: ' . $mime);
+        header('Content-Length: ' . filesize($img_file));
+        header('Cache-Control: public, max-age=3600');
+        readfile($img_file);
+        exit;
+    }
+    http_response_code(404);
+    exit;
 }
 
 $error = '';
@@ -53,19 +131,23 @@ if (isset($_GET['delete'])) {
     $stmt->execute([$delete_id, $franchise['id']]);
     $item = $stmt->fetch();
 
-    if ($item) {
+    if ($item && !empty($item['image'])) {
         $stmt = $pdo->prepare("
             DELETE FROM menu
             WHERE id = ? AND franchise_id = ?
         ");
         $stmt->execute([$delete_id, $franchise['id']]);
 
-        if (!empty($item['image'])) {
-            $old_path = $upload_dir . basename($item['image']);
-            if (is_file($old_path)) {
-                @unlink($old_path);
-            }
+        $existing_path = $find_image_path($item['image']);
+        if ($existing_path && is_file($existing_path)) {
+            @unlink($existing_path);
         }
+    } elseif ($item) {
+        $stmt = $pdo->prepare("
+            DELETE FROM menu
+            WHERE id = ? AND franchise_id = ?
+        ");
+        $stmt->execute([$delete_id, $franchise['id']]);
     }
 
     header("Location: my_menu.php");
@@ -96,6 +178,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $keep_image = trim($_POST['keep_image'] ?? '');
     $image_name = $keep_image !== '' ? basename($keep_image) : '';
     $new_upload = false;
+    $saved_path = '';
 
     $valid_category_ids = array_map('intval', array_column($categories, 'id'));
 
@@ -152,24 +235,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new Exception("JPG, PNG, GIF, at WebP images lamang.");
                 }
 
-                if (!is_dir($upload_dir) && !@mkdir($upload_dir, 0777, true)) {
-                    throw new Exception("Hindi magawa ang upload folder sa server.");
-                }
-
-                if (!is_writable($upload_dir)) {
-                    @chmod($upload_dir, 0777);
-                }
-
-                if (!is_writable($upload_dir)) {
-                    throw new Exception("Walang write permission ang uploads/menu folder.");
+                if (!is_dir($active_upload_dir) || !is_writable($active_upload_dir)) {
+                    throw new Exception("Walang writable upload folder sa server.");
                 }
 
                 $image_name = 'menu_' . (int)$franchise['id'] . '_' .
                     bin2hex(random_bytes(8)) . '.' . $allowed[$mime];
 
-                $target_path = $upload_dir . $image_name;
+                $saved_path = $active_upload_dir . $image_name;
 
-                if (!move_uploaded_file($_FILES['image']['tmp_name'], $target_path)) {
+                if (!move_uploaded_file($_FILES['image']['tmp_name'], $saved_path)) {
                     throw new Exception("Hindi mai-save ang uploaded image sa server.");
                 }
 
@@ -219,8 +294,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $old_img = !empty($oldItem['image']) ? basename($oldItem['image']) : '';
                 if ($new_upload && $old_img !== '' && $old_img !== $image_name) {
-                    $old_file = $upload_dir . $old_img;
-                    if (is_file($old_file)) {
+                    $old_file = $find_image_path($old_img);
+                    if ($old_file && is_file($old_file)) {
                         @unlink($old_file);
                     }
                 }
@@ -249,23 +324,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } catch (PDOException $e) {
             error_log("HABHAB my_menu PDO error: " . $e->getMessage());
-            $error = "Database error: Hindi na-save ang pagkain. Pakisuri ang logs.";
+            $error = "Database error: Hindi na-save ang pagkain.";
 
-            if ($new_upload && $image_name !== '') {
-                $fail_file = $upload_dir . basename($image_name);
-                if (is_file($fail_file)) {
-                    @unlink($fail_file);
-                }
+            if ($new_upload && $saved_path !== '' && is_file($saved_path)) {
+                @unlink($saved_path);
             }
         } catch (Throwable $e) {
             error_log("HABHAB my_menu error: " . $e->getMessage());
             $error = $e->getMessage();
 
-            if ($new_upload && $image_name !== '') {
-                $fail_file = $upload_dir . basename($image_name);
-                if (is_file($fail_file)) {
-                    @unlink($fail_file);
-                }
+            if ($new_upload && $saved_path !== '' && is_file($saved_path)) {
+                @unlink($saved_path);
             }
         }
     }
@@ -1237,9 +1306,12 @@ tbody tr:hover {
                         <small>JPG, PNG, GIF, WebP · Hanggang 5MB</small>
                     </div>
 
-                    <?php if ($edit_item && !empty($edit_item['image']) &&
-                        is_file($upload_dir . basename($edit_item['image']))): ?>
-                        <img src="<?= $upload_url . rawurlencode(basename($edit_item['image'])) ?>"
+                    <?php
+                    $edit_img_path = ($edit_item && !empty($edit_item['image']))
+                        ? $find_image_path($edit_item['image'])
+                        : null;
+                    if ($edit_img_path): ?>
+                        <img src="<?= htmlspecialchars($get_image_url($edit_item['image'])) ?>"
                             class="current-image" alt="Kasalukuyang larawan">
                     <?php endif; ?>
                 </div>
@@ -1310,9 +1382,10 @@ tbody tr:hover {
                 <?php foreach ($menu_items as $item): ?>
                     <tr>
                         <td>
-                            <?php if (!empty($item['image']) &&
-                                is_file($upload_dir . basename($item['image']))): ?>
-                                <img src="<?= $upload_url . rawurlencode(basename($item['image'])) ?>"
+                            <?php
+                            $row_img_path = !empty($item['image']) ? $find_image_path($item['image']) : null;
+                            if ($row_img_path): ?>
+                                <img src="<?= htmlspecialchars($get_image_url($item['image'])) ?>"
                                     class="food-thumb" alt="Pagkain">
                             <?php else: ?>
                                 <div class="food-thumb-placeholder">
