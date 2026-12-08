@@ -15,11 +15,11 @@ if (!defined('MAX_ACTIVE_DRIVER_ORDERS')) {
  * Palitan lang ang mga value sa ibaba kung kailangan, o iwanang '' upang gamitin ang env/config files.
  */
 $MANUAL_DB = [
-    'host' => '',
-    'port' => '',
-    'dbname' => '',
-    'user' => '',
-    'pass' => '',
+    'host' => 'brv30c09hin8c8ro83hp-mysql.services.clever-cloud.com',
+    'port' => '3306',
+    'dbname' => 'brv30c09hin8c8ro83hp',
+    'user' => 'ut16vf6j15l53hxx',
+    'pass' => 'xHs5c6HvOzu1dzYjGZjZ',
 ];
 
 $flashSuccess = '';
