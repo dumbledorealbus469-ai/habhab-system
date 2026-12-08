@@ -1,9 +1,17 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (!ob_get_level()) {
+    ob_start();
+}
+
 require_once '../includes/helpers.php';
 require_once '../config/db_connect.php';
-if (file_exists(__DIR__ . '/../config/paymongo_config.php')) {
-    require_once __DIR__ . '/../config/paymongo_config.php';
+
+$pmConfigFile = __DIR__ . '/../config/paymongo_config.php';
+if (is_file($pmConfigFile)) {
+    require_once $pmConfigFile;
 }
 require_once __DIR__ . '/../config/paymongo.php';
 
@@ -11,15 +19,15 @@ require_login();
 require_role(['customer']);
 
 // PAYMONGO-ONLY checkout
-$envSecretNow = trim((string) (getenv('PAYMONGO_SECRET_KEY') ?: ($_ENV['PAYMONGO_SECRET_KEY'] ?? ($_SERVER['PAYMONGO_SECRET_KEY'] ?? ''))));
+$envSecretNow   = trim((string) (getenv('PAYMONGO_SECRET_KEY') ?: ($_ENV['PAYMONGO_SECRET_KEY'] ?? ($_SERVER['PAYMONGO_SECRET_KEY'] ?? ''))));
 $constSecretNow = defined('PAYMONGO_SECRET_KEY') ? trim((string) PAYMONGO_SECRET_KEY) : '';
-$paymongoReady = (defined('PAYMONGO_CONFIGURED') && PAYMONGO_CONFIGURED)
+$paymongoReady  = (defined('PAYMONGO_CONFIGURED') && PAYMONGO_CONFIGURED)
     || ($constSecretNow !== '')
     || ($envSecretNow !== '');
 
-$hostRaw       = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
-$isLocalHost   = stripos($hostRaw, 'localhost') !== false || stripos($hostRaw, '127.0.0.1') !== false;
-$showDebug     = $isLocalHost || (isset($_GET['debug']) && $_GET['debug'] === '1');
+$hostRaw     = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+$isLocalHost = stripos($hostRaw, 'localhost') !== false || stripos($hostRaw, '127.0.0.1') !== false;
+$showDebug   = $isLocalHost || (isset($_GET['debug']) && $_GET['debug'] === '1');
 
 if (empty($_SESSION['checkout_csrf'])) {
     $_SESSION['checkout_csrf'] = bin2hex(random_bytes(16));
@@ -28,46 +36,63 @@ $csrf_token = $_SESSION['checkout_csrf'];
 
 $franchise_id = filter_input(INPUT_GET, 'franchise_id', FILTER_VALIDATE_INT);
 if (!$franchise_id) {
+    if (ob_get_level()) {
+        ob_end_clean();
+    }
     header("Location: cart.php");
     exit;
 }
 
-$cart = $_SESSION['cart'] ?? [];
-$store_items = [];
-$total_amount = 0;
+$cart         = is_array($_SESSION['cart'] ?? null) ? $_SESSION['cart'] : [];
+$store_items  = [];
+$total_amount = 0.0;
 
-foreach ($cart as $item) {
-    if (($item['franchise_id'] ?? null) == $franchise_id) {
-        $store_items[] = $item;
-        $total_amount += (float) $item['price'] * (int) $item['quantity'];
+foreach ($cart as $cartKey => $item) {
+    if (!is_array($item)) {
+        continue;
+    }
+    if ((int) ($item['franchise_id'] ?? 0) === $franchise_id) {
+        $itemCopy = $item;
+        if (!isset($itemCopy['_cart_key'])) {
+            $itemCopy['_cart_key'] = $cartKey;
+        }
+        $qty   = max(1, (int) ($itemCopy['quantity'] ?? 1));
+        $price = (float) ($itemCopy['price'] ?? 0);
+        $itemCopy['quantity'] = $qty;
+        $itemCopy['price']    = $price;
+        $store_items[]        = $itemCopy;
+        $total_amount        += $price * $qty;
     }
 }
 
 if (empty($store_items)) {
+    if (ob_get_level()) {
+        ob_end_clean();
+    }
     header("Location: cart.php");
     exit;
 }
 
 $stmt = $pdo->prepare("SELECT * FROM franchises WHERE id = ? LIMIT 1");
 $stmt->execute([$franchise_id]);
-$store = $stmt->fetch(PDO::FETCH_ASSOC);
+$store = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
 
-$user_id = $_SESSION['user_id'];
+$user_id = (int) ($_SESSION['user_id'] ?? 0);
 $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
 $stmt->execute([$user_id]);
-$user = $stmt->fetch(PDO::FETCH_ASSOC);
+$user = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
 
 $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (empty($_POST['csrf']) || !hash_equals($_SESSION['checkout_csrf'], (string)$_POST['csrf'])) {
+    if (empty($_POST['csrf']) || !hash_equals($_SESSION['checkout_csrf'], (string) $_POST['csrf'])) {
         $error = "Nawala na ang session. Pindutin ang Refresh sa browser at subukan ulit.";
     } else {
-        $province          = trim($_POST['province'] ?? '');
-        $city_municipality = trim($_POST['city_municipality'] ?? '');
-        $barangay          = trim($_POST['barangay'] ?? '');
-        $house_street      = trim($_POST['house_street'] ?? '');
-        $delivery_address  = trim($_POST['delivery_address'] ?? '');
+        $province          = trim((string) ($_POST['province'] ?? ''));
+        $city_municipality = trim((string) ($_POST['city_municipality'] ?? ''));
+        $barangay          = trim((string) ($_POST['barangay'] ?? ''));
+        $house_street      = trim((string) ($_POST['house_street'] ?? ''));
+        $delivery_address  = trim((string) ($_POST['delivery_address'] ?? ''));
 
         if ($delivery_address === '') {
             $parts = [];
@@ -79,14 +104,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $delivery_address = implode(', ', $parts);
         }
 
-        $phone          = trim($_POST['phone'] ?? '');
+        $phone          = trim((string) ($_POST['phone'] ?? ''));
         $payment_method = 'paymongo';
-        $notes          = trim($_POST['notes'] ?? '');
+        $notes          = trim((string) ($_POST['notes'] ?? ''));
 
-        if (empty($province) || empty($city_municipality) || empty($barangay) || empty($house_street) || empty($delivery_address) || empty($phone)) {
+        if (
+            $province === '' ||
+            $city_municipality === '' ||
+            $barangay === '' ||
+            $house_street === '' ||
+            $delivery_address === '' ||
+            $phone === ''
+        ) {
             $error = "Punan ang lahat ng kinakailangang impormasyon (Province, City/Municipality, Barangay, House or Lot No., at Contact Number).";
         } elseif (!$paymongoReady || !class_exists('PayMongo')) {
             $error = "Hindi pa naka-setup ang PayMongo online payment. Kontakin ang admin para sa activation ng secret key.";
+        } elseif ($total_amount <= 0) {
+            $error = "Hindi wasto ang kabuuang halaga ng order.";
         } else {
             try {
                 $pdo->beginTransaction();
@@ -104,77 +138,85 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $payment_method,
                     $notes
                 ]);
-                $order_id = (int)$pdo->lastInsertId();
+                $order_id = (int) $pdo->lastInsertId();
 
+                $lineItems = [];
                 foreach ($store_items as $item) {
+                    $qty      = (int) $item['quantity'];
+                    $price    = (float) $item['price'];
+                    $subtotal = $price * $qty;
+
                     $stmt = $pdo->prepare("
                         INSERT INTO order_items (order_id, item_name, price, quantity, subtotal)
                         VALUES (?, ?, ?, ?, ?)
                     ");
-                    $subtotal = (float) $item['price'] * (int) $item['quantity'];
-                    $stmt->execute([$order_id, $item['name'], $item['price'], $item['quantity'], $subtotal]);
-                }
+                    $stmt->execute([$order_id, (string) ($item['name'] ?? 'Item'), $price, $qty, $subtotal]);
 
-                $lineItems = [];
-                foreach ($store_items as $item) {
-                    $centavos = (int) round((float) $item['price'] * 100);
+                    $centavos = (int) round($price * 100);
                     if ($centavos <= 0) {
                         throw new RuntimeException("Invalid item amount for: " . ($item['name'] ?? 'item'));
                     }
+
                     $lineItems[] = [
-                        'name'     => (string) $item['name'],
+                        'name'     => (string) ($item['name'] ?? 'Item'),
                         'amount'   => $centavos,
                         'currency' => 'PHP',
-                        'quantity' => (int) $item['quantity'],
+                        'quantity' => $qty,
                     ];
                 }
 
                 $baseUrl = defined('APP_BASE_URL') ? rtrim((string) APP_BASE_URL, '/') : '';
                 if ($baseUrl === '') {
                     $scheme = (
-                        (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
+                        (!empty($_SERVER['HTTPS']) && strcasecmp((string) $_SERVER['HTTPS'], 'off') !== 0) ||
+                        (($_SERVER['SERVER_PORT'] ?? null) == 443) ||
                         (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string) $_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
                     ) ? 'https' : 'http';
-                    $prefix = $isLocalHost ? '/habhab' : '';
+                    $prefix  = $isLocalHost ? '/habhab' : '';
                     $baseUrl = $scheme . '://' . $hostRaw . $prefix;
                 }
 
                 $successUrl = $baseUrl . '/customer/paymongo_success.php?order_id=' . $order_id;
                 $cancelUrl  = $baseUrl . '/customer/paymongo_cancel.php?order_id=' . $order_id . '&franchise_id=' . $franchise_id;
 
-                $paymentMethods = (defined('PAYMONGO_PAYMENT_METHODS') && is_array(PAYMONGO_PAYMENT_METHODS))
+                $paymentMethods = (defined('PAYMONGO_PAYMENT_METHODS') && is_array(PAYMONGO_PAYMENT_METHODS) && !empty(PAYMONGO_PAYMENT_METHODS))
                     ? PAYMONGO_PAYMENT_METHODS
-                    : [];
+                    : ['gcash', 'paymaya', 'card'];
 
                 $payload = [
-                    'line_items'       => $lineItems,
-                    'reference_number' => 'HABHAB-' . str_pad((string) $order_id, 6, '0', STR_PAD_LEFT),
-                    'description'      => ($store['name'] ?? 'HABHAB') . ' order #' . $order_id,
-                    'metadata'         => ['order_id' => $order_id, 'user_id' => $user_id],
-                    'success_url'      => $successUrl,
-                    'cancel_url'       => $cancelUrl,
+                    'line_items'           => $lineItems,
+                    'payment_method_types' => $paymentMethods,
+                    'reference_number'     => 'HABHAB-' . str_pad((string) $order_id, 6, '0', STR_PAD_LEFT),
+                    'description'          => (($store['name'] ?? '') !== '' ? $store['name'] : 'HABHAB') . ' order #' . $order_id,
+                    'metadata'             => ['order_id' => (string) $order_id, 'user_id' => (string) $user_id],
+                    'success_url'          => $successUrl,
+                    'cancel_url'           => $cancelUrl,
                 ];
-
-                if (!empty($paymentMethods)) {
-                    $payload['payment_method_types'] = $paymentMethods;
-                }
 
                 $session = PayMongo::createCheckoutSession($payload);
 
-                if (!$session || empty($session['attributes']['checkout_url'])) {
+                if (!$session || empty($session['attributes']['checkout_url']) || empty($session['id'])) {
                     throw new RuntimeException('Walang nabuong checkout URL mula sa PayMongo.');
                 }
 
                 $up = $pdo->prepare("UPDATE orders SET paymongo_session_id = ? WHERE id = ?");
-                $up->execute([$session['id'], $order_id]);
+                $up->execute([(string) $session['id'], $order_id]);
 
                 $pdo->commit();
 
                 foreach ($store_items as $item) {
-                    unset($_SESSION['cart'][$item['id']]);
+                    $cartKey = $item['_cart_key'] ?? null;
+                    if ($cartKey !== null && isset($_SESSION['cart'][$cartKey])) {
+                        unset($_SESSION['cart'][$cartKey]);
+                    } elseif (isset($item['id']) && isset($_SESSION['cart'][$item['id']])) {
+                        unset($_SESSION['cart'][$item['id']]);
+                    }
                 }
                 unset($_SESSION['checkout_csrf']);
 
+                if (ob_get_level()) {
+                    ob_end_clean();
+                }
                 header("Location: " . $session['attributes']['checkout_url']);
                 exit;
             } catch (Throwable $e) {
@@ -506,7 +548,7 @@ h1 {
 <div class="container">
     <a href="cart.php" class="back-link"><i class="fa-solid fa-arrow-left"></i> Balik sa Cart</a>
     <h1>✅ Checkout</h1>
-    <p class="store-name"><?= htmlspecialchars($store['name'] ?? '') ?></p>
+    <p class="store-name"><?= htmlspecialchars((string) ($store['name'] ?? '')) ?></p>
 
     <?php if (!empty($error)): ?>
         <div class="error-box">
@@ -517,12 +559,17 @@ h1 {
     <div class="card">
         <h2><i class="fa-solid fa-receipt"></i> Order Summary</h2>
         <?php foreach ($store_items as $item): ?>
+            <?php
+            $qty      = (int) ($item['quantity'] ?? 1);
+            $price    = (float) ($item['price'] ?? 0);
+            $subtotal = $price * $qty;
+            ?>
             <div class="order-item">
                 <div class="item-left">
-                    <span class="item-name"><?= htmlspecialchars($item['name']) ?></span>
-                    <span class="item-qty">₱<?= number_format($item['price'], 2) ?> × <?= $item['quantity'] ?></span>
+                    <span class="item-name"><?= htmlspecialchars((string) ($item['name'] ?? 'Item')) ?></span>
+                    <span class="item-qty">₱<?= number_format($price, 2) ?> × <?= $qty ?></span>
                 </div>
-                <div class="item-right">₱<?= number_format($item['price'] * $item['quantity'], 2) ?></div>
+                <div class="item-right">₱<?= number_format($subtotal, 2) ?></div>
             </div>
         <?php endforeach; ?>
         <div class="total-row">
@@ -545,7 +592,7 @@ h1 {
                     <select id="ph_province" required disabled>
                         <option value="">Loading provinces...</option>
                     </select>
-                    <input type="hidden" name="province" id="province_name" value="<?= htmlspecialchars($_POST['province'] ?? '') ?>">
+                    <input type="hidden" name="province" id="province_name" value="<?= htmlspecialchars((string) ($_POST['province'] ?? '')) ?>">
                 </div>
 
                 <div class="ph-field">
@@ -553,7 +600,7 @@ h1 {
                     <select id="ph_city_muni" required disabled>
                         <option value="">Select Province first</option>
                     </select>
-                    <input type="hidden" name="city_municipality" id="city_municipality_name" value="<?= htmlspecialchars($_POST['city_municipality'] ?? '') ?>">
+                    <input type="hidden" name="city_municipality" id="city_municipality_name" value="<?= htmlspecialchars((string) ($_POST['city_municipality'] ?? '')) ?>">
                 </div>
             </div>
 
@@ -563,7 +610,7 @@ h1 {
                     <select id="ph_barangay" required disabled>
                         <option value="">Select City / Municipality first</option>
                     </select>
-                    <input type="hidden" name="barangay" id="barangay_name" value="<?= htmlspecialchars($_POST['barangay'] ?? '') ?>">
+                    <input type="hidden" name="barangay" id="barangay_name" value="<?= htmlspecialchars((string) ($_POST['barangay'] ?? '')) ?>">
                 </div>
 
                 <div class="ph-field">
@@ -573,13 +620,13 @@ h1 {
                         id="ph_house_street"
                         name="house_street"
                         placeholder="Hal. House #12 / Lot 5, Street, Landmark"
-                        value="<?= htmlspecialchars($_POST['house_street'] ?? ($user['address'] ?? '')) ?>"
+                        value="<?= htmlspecialchars((string) ($_POST['house_street'] ?? ($user['address'] ?? ''))) ?>"
                         required
                     >
                 </div>
             </div>
 
-            <input type="hidden" name="delivery_address" id="delivery_address" value="<?= htmlspecialchars($_POST['delivery_address'] ?? '') ?>">
+            <input type="hidden" name="delivery_address" id="delivery_address" value="<?= htmlspecialchars((string) ($_POST['delivery_address'] ?? '')) ?>">
 
             <div class="ph-preview-box">
                 <span class="ph-preview-label">Buong Address: </span>
@@ -590,7 +637,7 @@ h1 {
 
         <div class="form-group">
             <label for="phone">📞 Contact Number *</label>
-            <input type="tel" id="phone" name="phone" placeholder="Hal. 09123456789" value="<?= htmlspecialchars($_POST['phone'] ?? ($user['phone'] ?? '')) ?>" required>
+            <input type="tel" id="phone" name="phone" placeholder="Hal. 09123456789" value="<?= htmlspecialchars((string) ($_POST['phone'] ?? ($user['phone'] ?? ''))) ?>" required>
         </div>
 
         <div class="form-group">
@@ -615,7 +662,7 @@ h1 {
 
         <div class="form-group">
             <label for="notes">📝 Notes / Special Instructions</label>
-            <textarea id="notes" name="notes" placeholder="Hal. Huwag lagyan ng sibuyas... (opsyonal)"><?= htmlspecialchars($_POST['notes'] ?? '') ?></textarea>
+            <textarea id="notes" name="notes" placeholder="Hal. Huwag lagyan ng sibuyas... (opsyonal)"><?= htmlspecialchars((string) ($_POST['notes'] ?? '')) ?></textarea>
         </div>
 
         <button type="submit" class="submit-btn" id="place_order_btn" <?= $paymongoReady ? '' : 'disabled' ?>>
@@ -812,3 +859,7 @@ h1 {
 </script>
 </body>
 </html>
+<?php
+if (ob_get_level()) {
+    ob_end_flush();
+}
