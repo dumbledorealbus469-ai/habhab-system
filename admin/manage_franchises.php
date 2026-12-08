@@ -64,22 +64,51 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         }
     } elseif ($action === 'delete') {
         try {
-            // Optional: burahin din ang uploaded proof file kapag ni-delete ang franchise
-            $docStmt = $pdo->prepare("SELECT business_permit_path FROM franchises WHERE id = ?");
+            $docStmt = $pdo->prepare("SELECT business_permit_path FROM franchises WHERE id = ? LIMIT 1");
             $docStmt->execute([$id]);
             $oldDoc = $docStmt->fetchColumn();
+
+            $pdo->beginTransaction();
+
+            // Subukan munang burahin nang direkta; kung may foreign key restrictions, linisin ang child rows
+            try {
+                $stmt = $pdo->prepare("DELETE FROM franchises WHERE id = ?");
+                $stmt->execute([$id]);
+            } catch (PDOException $fkErr) {
+                // Linisin ang mga kaugnay na records kung naka-restrict ng foreign keys
+                $pdo->prepare("DELETE FROM menu WHERE franchise_id = ?")->execute([$id]);
+                $pdo->prepare("DELETE FROM foods WHERE franchise_id = ?")->execute([$id]);
+                $pdo->prepare("DELETE FROM cart_items WHERE cart_id IN (SELECT id FROM carts WHERE franchise_id = ?)")->execute([$id]);
+                $pdo->prepare("DELETE FROM carts WHERE franchise_id = ?")->execute([$id]);
+                $pdo->prepare("DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE franchise_id = ?)")->execute([$id]);
+                $pdo->prepare("DELETE FROM orders WHERE franchise_id = ?")->execute([$id]);
+
+                $stmt = $pdo->prepare("DELETE FROM franchises WHERE id = ?");
+                $stmt->execute([$id]);
+            }
+
+            $pdo->commit();
+
             if ($oldDoc) {
-                $fullOldPath = __DIR__ . '/../' . ltrim($oldDoc, '/');
+                $cleanOld = ltrim((string) $oldDoc, '/');
+                if (strpos($cleanOld, '../') === 0) {
+                    $cleanOld = substr($cleanOld, 3);
+                }
+                $fullOldPath = (strpos($cleanOld, '/') === false)
+                    ? (__DIR__ . '/../uploads/franchise_docs/' . $cleanOld)
+                    : (__DIR__ . '/../' . $cleanOld);
+
                 if (is_file($fullOldPath)) {
                     @unlink($fullOldPath);
                 }
             }
 
-            $stmt = $pdo->prepare("DELETE FROM franchises WHERE id = ?");
-            $stmt->execute([$id]);
             header("Location: manage_franchises.php?msg=deleted");
             exit;
-        } catch (PDOException $e) {
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             error_log('Delete franchise error: ' . $e->getMessage());
             $error = "❌ Error deleting franchise.";
             if ($showDebug) {
@@ -292,6 +321,7 @@ foreach ($franchises as $f) {
             margin-bottom: 20px;
             font-size: 13px;
             font-weight: 600;
+            overflow-wrap: anywhere;
         }
         .alert-success {
             background: #1d3024;
