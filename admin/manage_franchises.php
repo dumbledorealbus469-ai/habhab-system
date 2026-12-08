@@ -28,6 +28,16 @@ function normalizeFranchiseStatus($raw): string {
     return $s;
 }
 
+function execIfTableExists(PDO $pdo, string $sql, array $params = []): void {
+    try {
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+    } catch (PDOException $e) {
+        // Balewalain kung wala ang partikular na table/column; i-log lang para sa debug
+        error_log('Cleanup optional table notice: ' . $e->getMessage());
+    }
+}
+
 // ✅ HANDLE APPROVE / REJECT / BLOCK / UNBLOCK (ACTIVATE) / DELETE
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
@@ -70,18 +80,32 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
             $pdo->beginTransaction();
 
-            // Subukan munang burahin nang direkta; kung may foreign key restrictions, linisin ang child rows
             try {
                 $stmt = $pdo->prepare("DELETE FROM franchises WHERE id = ?");
                 $stmt->execute([$id]);
             } catch (PDOException $fkErr) {
-                // Linisin ang mga kaugnay na records kung naka-restrict ng foreign keys
-                $pdo->prepare("DELETE FROM menu WHERE franchise_id = ?")->execute([$id]);
-                $pdo->prepare("DELETE FROM foods WHERE franchise_id = ?")->execute([$id]);
-                $pdo->prepare("DELETE FROM cart_items WHERE cart_id IN (SELECT id FROM carts WHERE franchise_id = ?)")->execute([$id]);
-                $pdo->prepare("DELETE FROM carts WHERE franchise_id = ?")->execute([$id]);
-                $pdo->prepare("DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE franchise_id = ?)")->execute([$id]);
-                $pdo->prepare("DELETE FROM orders WHERE franchise_id = ?")->execute([$id]);
+                // Linisin ang mga kaugnay na child rows sa tamang pagkakasunod-sunod
+                execIfTableExists(
+                    $pdo,
+                    "DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE franchise_id = ?)",
+                    [$id]
+                );
+                execIfTableExists(
+                    $pdo,
+                    "DELETE FROM delivery_receipt_reports WHERE order_id IN (SELECT id FROM orders WHERE franchise_id = ?)",
+                    [$id]
+                );
+                execIfTableExists($pdo, "DELETE FROM delivery_receipt_reports WHERE franchise_id = ?", [$id]);
+                execIfTableExists($pdo, "DELETE FROM orders WHERE franchise_id = ?", [$id]);
+
+                execIfTableExists(
+                    $pdo,
+                    "DELETE FROM cart_items WHERE cart_id IN (SELECT id FROM carts WHERE franchise_id = ?)",
+                    [$id]
+                );
+                execIfTableExists($pdo, "DELETE FROM carts WHERE franchise_id = ?", [$id]);
+                execIfTableExists($pdo, "DELETE FROM menu WHERE franchise_id = ?", [$id]);
+                execIfTableExists($pdo, "DELETE FROM foods WHERE franchise_id = ?", [$id]);
 
                 $stmt = $pdo->prepare("DELETE FROM franchises WHERE id = ?");
                 $stmt->execute([$id]);
@@ -713,7 +737,6 @@ foreach ($franchises as $f) {
                     $statusLabel = $statusLabels[$status] ?? ucfirst($status);
                     $statusIcon = $statusIcons[$status] ?? 'fa-circle-info';
 
-                    // ✅ Kunin ang document path mula sa business_permit_path (gamit sa franchise/application.php)
                     $rawDoc = trim((string) (
                         $f['business_permit_path']
                         ?? $f['business_document']
