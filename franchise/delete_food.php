@@ -4,6 +4,7 @@ include '../includes/helpers.php';
 require '../config/db_connect.php';
 require_login();
 require_role(['franchisee']);
+$csrfToken = csrf_token();
 $franchise_id = $_SESSION['franchise_id'];
 $food_id = intval($_GET['id'] ?? 0);
 
@@ -17,7 +18,11 @@ if (!$food) {
     exit;
 }
 
-if (isset($_GET['confirm'])) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['confirm'])) {
+    if (!csrf_token_is_valid($_POST['csrf_token'] ?? null)) {
+        http_response_code(403);
+        exit('Invalid request token. Refresh the page and try again.');
+    }
     $stmt = $pdo->prepare("DELETE FROM foods WHERE id = ? AND franchise_id = ?");
     $stmt->execute([$food_id, $franchise_id]);
     header("Location: my_menu.php?deleted=1");
@@ -41,7 +46,10 @@ if (isset($_GET['confirm'])) {
         <p style="color:var(--danger); font-size:14px;">Hindi na ito maibabalik kapag nabura na!</p>
         
         <div style="display:flex; gap:10px; justify-content:center; margin-top:20px;">
-            <a href="delete_food.php?id=<?= $food_id ?>&confirm=1" class="btn btn-danger">✅ Oo, Burahin Ito</a>
+            <form method="POST" action="delete_food.php?id=<?= $food_id ?>" style="display:inline;">
+                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                <button type="submit" name="confirm" value="1" class="btn btn-danger">✅ Oo, Burahin Ito</button>
+            </form>
             <a href="my_menu.php" class="btn btn-outline">❌ Hindi, Huwag</a>
         </div>
     </div>

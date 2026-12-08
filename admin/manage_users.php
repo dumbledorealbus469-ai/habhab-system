@@ -37,7 +37,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['user_action'])) {
                 $msg = "🗑️ User has been permanently deleted.";
             }
         } catch (PDOException $e) {
-            $error = "❌ Error: " . $e->getMessage();
+            error_log('User management action failed: ' . $e->getMessage());
+            $error = "Unable to complete the user action. Please try again.";
         }
     }
 }

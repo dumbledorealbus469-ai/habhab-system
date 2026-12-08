@@ -141,6 +141,6 @@ try {
     exit;
 } catch (Throwable $e) {
     error_log('mark_delivered.php error: ' . $e->getMessage());
-    header('Location: index.php?err=' . urlencode($e->getMessage()));
+    header('Location: index.php?err=' . urlencode('Hindi na-update ang delivery. Subukan ulit mamaya.'));
     exit;
 }

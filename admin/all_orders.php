@@ -13,7 +13,8 @@ try {
     $stmt = $pdo->query("SELECT * FROM orders ORDER BY id DESC");
     $orders = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
-    $error = "Database Error: " . $e->getMessage();
+    error_log('Admin order list failed: ' . $e->getMessage());
+    $error = "Unable to load orders right now. Please try again later.";
 }
 
 $status_labels = [

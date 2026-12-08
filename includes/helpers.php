@@ -24,6 +24,23 @@ function get_user_role(): string {
     return strtolower(trim((string) ($_SESSION['role'] ?? '')));
 }
 
+function csrf_token(): string {
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        session_start();
+    }
+    if (empty($_SESSION['_csrf_token'])) {
+        $_SESSION['_csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return (string) $_SESSION['_csrf_token'];
+}
+
+function csrf_token_is_valid($token): bool {
+    return is_string($token)
+        && isset($_SESSION['_csrf_token'])
+        && is_string($_SESSION['_csrf_token'])
+        && hash_equals($_SESSION['_csrf_token'], $token);
+}
+
 function require_role(array $allowed_roles): void {
     require_login();
 

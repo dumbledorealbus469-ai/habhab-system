@@ -15,11 +15,11 @@ if (!defined('MAX_ACTIVE_DRIVER_ORDERS')) {
  * Ilagay ang eksaktong password mo sa 'pass' (o i-set ang DB_PASS sa Render Environment).
  */
 $MANUAL_DB = [
-    'host' => 'brv30c09hin8c8ro83hp-mysql.services.clever-cloud.com',
-    'port' => '3306',
-    'dbname' => 'brv30c09hin8c8ro83hp',
-    'user' => 'ut16vf6j15l53hxx',
-    'pass' => 'xHs5c6HvOzu1dzYjGZjZ',
+    'host' => getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: '',
+    'port' => getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: '3306',
+    'dbname' => getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: '',
+    'user' => getenv('DB_USER') ?: getenv('MYSQLUSER') ?: '',
+    'pass' => getenv('DB_PASSWORD') ?: getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: '',
 ];
 
 function resolveExistingLoginUrl(): ?string
@@ -66,6 +66,10 @@ register_shutdown_function(static function (): void {
 $flashSuccess = '';
 $flashError = '';
 
+require_once __DIR__ . '/../includes/helpers.php';
+$GLOBALS['__ALLOW_LOGIN_REDIRECT__'] = true;
+require_role(['driver', 'rider', 'delivery']);
+
 $userId = (int) ($_SESSION['user_id'] ?? $_SESSION['id'] ?? $_SESSION['uid'] ?? 0);
 $userRole = strtolower(trim((string) ($_SESSION['role'] ?? $_SESSION['user_role'] ?? '')));
 $userName = trim((string) ($_SESSION['user_name'] ?? $_SESSION['name'] ?? $_SESSION['username'] ?? ''));
@@ -108,7 +112,6 @@ if (
     trim((string) ($MANUAL_DB['host'] ?? '')) !== ''
     && trim((string) ($MANUAL_DB['dbname'] ?? '')) !== ''
     && trim((string) ($MANUAL_DB['user'] ?? '')) !== ''
-    && (string) ($MANUAL_DB['pass'] ?? '') !== ''
 ) {
     $mHost = trim((string) $MANUAL_DB['host']);
     $mPort = trim((string) ($MANUAL_DB['port'] ?: '3306'));
@@ -202,9 +205,9 @@ if (!($pdo instanceof PDO)) {
 if (!($pdo instanceof PDO)) {
     $dbHost = trim((string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: ($_ENV['DB_HOST'] ?? $_ENV['MYSQLHOST'] ?? ($MANUAL_DB['host'] ?: '127.0.0.1'))));
     $dbPort = trim((string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: ($_ENV['DB_PORT'] ?? $_ENV['MYSQLPORT'] ?? ($MANUAL_DB['port'] ?: '3306'))));
-    $dbName = trim((string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: ($_ENV['DB_NAME'] ?? $_ENV['MYSQLDATABASE'] ?? ($MANUAL_DB['dbname'] ?: 'brv30c09hin8c8ro83hp'))));
-    $dbUser = trim((string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: ($_ENV['DB_USER'] ?? $_ENV['MYSQLUSER'] ?? ($MANUAL_DB['user'] ?: 'ut16vf6j15l53hxx'))));
-    $dbPass = (string) (getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: ($_ENV['DB_PASS'] ?? $_ENV['MYSQLPASSWORD'] ?? ($MANUAL_DB['pass'] ?? '')));
+    $dbName = trim((string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: ($_ENV['DB_NAME'] ?? $_ENV['MYSQLDATABASE'] ?? ($MANUAL_DB['dbname'] ?: ''))));
+    $dbUser = trim((string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: ($_ENV['DB_USER'] ?? $_ENV['MYSQLUSER'] ?? ($MANUAL_DB['user'] ?: ''))));
+    $dbPass = (string) (getenv('DB_PASSWORD') ?: getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: ($_ENV['DB_PASSWORD'] ?? $_ENV['DB_PASS'] ?? $_ENV['MYSQLPASSWORD'] ?? ($MANUAL_DB['pass'] ?? '')));
 
     try {
         $dsn = "mysql:host={$dbHost};port={$dbPort};dbname={$dbName};charset=utf8mb4";
@@ -217,37 +220,7 @@ if (!($pdo instanceof PDO)) {
 if (!($pdo instanceof PDO)) {
     $detailStr = !empty($dbErrorDetails) ? ' (' . implode(' | ', $dbErrorDetails) . ')' : '';
     error_log('delivery/index.php DB connection failed' . $detailStr);
-    $flashError = "Database connection is unavailable." . $detailStr;
-}
-
-if ($userId <= 0 && $pdo instanceof PDO) {
-    $loginUrl = resolveExistingLoginUrl();
-    if ($loginUrl !== null && isset($_GET['require_login'])) {
-        $GLOBALS['__ALLOW_LOGIN_REDIRECT__'] = true;
-        header('Location: ' . $loginUrl);
-        exit;
-    }
-
-    try {
-        $uStmt = $pdo->query("SELECT id, name, role FROM users ORDER BY id ASC LIMIT 1");
-        $firstUser = $uStmt ? $uStmt->fetch(PDO::FETCH_ASSOC) : null;
-        if ($firstUser && !empty($firstUser['id'])) {
-            $userId = (int) $firstUser['id'];
-            $userName = trim((string) ($firstUser['name'] ?? 'Driver #' . $userId));
-            $userRole = strtolower(trim((string) ($firstUser['role'] ?? 'driver')));
-        } else {
-            $userId = 1;
-            $userName = 'Delivery Driver';
-            $userRole = 'driver';
-        }
-        $_SESSION['user_id'] = $userId;
-        $_SESSION['user_name'] = $userName;
-        $_SESSION['role'] = $userRole;
-    } catch (Throwable $ignored) {
-        $userId = 1;
-        $userName = 'Delivery Driver';
-        $userRole = 'driver';
-    }
+    $flashError = "Database connection is unavailable.";
 }
 
 function normalizeDriverOrderStatus(string $status): string
@@ -1262,7 +1235,7 @@ if ($pdo instanceof PDO) {
             $pdo->rollBack();
         }
         error_log('delivery/index.php error: ' . $e->getMessage());
-        $flashError = "Database error: " . $e->getMessage();
+        $flashError = "Hindi ma-load ang delivery dashboard ngayon. Subukan ulit mamaya.";
     }
 }
 

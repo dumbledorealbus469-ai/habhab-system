@@ -89,7 +89,7 @@ $paymongoReady  = (defined('PAYMONGO_CONFIGURED') && PAYMONGO_CONFIGURED)
 
 $hostRaw     = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
 $isLocalHost = stripos($hostRaw, 'localhost') !== false || stripos($hostRaw, '127.0.0.1') !== false;
-$showDebug   = $isLocalHost || (isset($_GET['debug']) && $_GET['debug'] === '1');
+$showDebug   = $isLocalHost;
 
 if (empty($_SESSION['checkout_csrf'])) {
     $_SESSION['checkout_csrf'] = bin2hex(random_bytes(16));

@@ -10,6 +10,7 @@ require_once '../config/db_connect.php';
 
 require_login();
 require_role(['franchisee']);
+$csrfToken = csrf_token();
 
 $stmt = $pdo->prepare("
     SELECT * FROM franchises
@@ -121,39 +122,29 @@ $stmt->execute([$franchise['id']]);
 $categories = $stmt->fetchAll();
 
 // DELETE FOOD
-if (isset($_GET['delete'])) {
-    $delete_id = (int)$_GET['delete'];
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_item') {
+    if (!csrf_token_is_valid($_POST['csrf_token'] ?? null)) {
+        http_response_code(403);
+        exit('Invalid request token. Refresh the page and try again.');
+    }
 
-    $stmt = $pdo->prepare("
-        SELECT image FROM menu
-        WHERE id = ? AND franchise_id = ?
-    ");
+    $delete_id = (int) ($_POST['item_id'] ?? 0);
+    $stmt = $pdo->prepare("SELECT image FROM menu WHERE id = ? AND franchise_id = ?");
     $stmt->execute([$delete_id, $franchise['id']]);
     $item = $stmt->fetch();
 
-    if ($item && !empty($item['image'])) {
-        $stmt = $pdo->prepare("
-            DELETE FROM menu
-            WHERE id = ? AND franchise_id = ?
-        ");
+    if ($item) {
+        $stmt = $pdo->prepare("DELETE FROM menu WHERE id = ? AND franchise_id = ?");
         $stmt->execute([$delete_id, $franchise['id']]);
-
-        $existing_path = $find_image_path($item['image']);
+        $existing_path = !empty($item['image']) ? $find_image_path($item['image']) : null;
         if ($existing_path && is_file($existing_path)) {
             @unlink($existing_path);
         }
-    } elseif ($item) {
-        $stmt = $pdo->prepare("
-            DELETE FROM menu
-            WHERE id = ? AND franchise_id = ?
-        ");
-        $stmt->execute([$delete_id, $franchise['id']]);
     }
 
     header("Location: my_menu.php");
     exit;
 }
-
 // EDIT FOOD
 $edit_item = null;
 
@@ -169,6 +160,10 @@ if (isset($_GET['edit'])) {
 
 // ADD / UPDATE FOOD
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!csrf_token_is_valid($_POST['csrf_token'] ?? null)) {
+        http_response_code(403);
+        exit('Invalid request token. Refresh the page and try again.');
+    }
     $name = trim($_POST['name'] ?? '');
     $category_id = trim($_POST['category_id'] ?? '');
     $price = trim($_POST['price'] ?? '');
@@ -1255,6 +1250,7 @@ tbody tr:hover {
         <?php else: ?>
 
         <form method="POST" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
 
             <?php if ($edit_item): ?>
                 <input type="hidden" name="item_id" value="<?= (int)$edit_item['id'] ?>">
@@ -1428,11 +1424,14 @@ tbody tr:hover {
                                     <i class="fa-solid fa-pen"></i> I-edit
                                 </a>
 
-                                <a href="my_menu.php?delete=<?= (int)$item['id'] ?>"
-                                    class="action-link delete"
-                                    onclick="return confirm('Sigurado ka bang gusto mong tanggalin ang pagkain na ito?');">
-                                    <i class="fa-solid fa-trash"></i> Burahin
-                                </a>
+                                <form method="POST" action="my_menu.php" class="inline-delete-form" onsubmit="return confirm('Sigurado ka bang gusto mong tanggalin ang pagkain na ito?');">
+                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                                    <input type="hidden" name="action" value="delete_item">
+                                    <input type="hidden" name="item_id" value="<?= (int) $item['id'] ?>">
+                                    <button type="submit" class="action-link delete">
+                                        <i class="fa-solid fa-trash"></i> Burahin
+                                    </button>
+                                </form>
                             </div>
                         </td>
                     </tr>
