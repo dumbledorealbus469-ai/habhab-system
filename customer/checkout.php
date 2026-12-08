@@ -2,33 +2,36 @@
 session_start();
 require_once '../includes/helpers.php';
 require_once '../config/db_connect.php';
-require_once __DIR__ . '/../config/paymongo_config.php';
-require_once __DIR__ . '/../config/paymongo.php'; // PayMongo helper (graceful boot; walang fatal kahit walang key)
+if (file_exists(__DIR__ . '/../config/paymongo_config.php')) {
+    require_once __DIR__ . '/../config/paymongo_config.php';
+}
+require_once __DIR__ . '/../config/paymongo.php';
 
 require_login();
 require_role(['customer']);
 
 // PAYMONGO-ONLY checkout
-$paymongoReady = defined('PAYMONGO_CONFIGURED') && PAYMONGO_CONFIGURED;
+$envSecretNow = trim((string) (getenv('PAYMONGO_SECRET_KEY') ?: ($_ENV['PAYMONGO_SECRET_KEY'] ?? ($_SERVER['PAYMONGO_SECRET_KEY'] ?? ''))));
+$constSecretNow = defined('PAYMONGO_SECRET_KEY') ? trim((string) PAYMONGO_SECRET_KEY) : '';
+$paymongoReady = (defined('PAYMONGO_CONFIGURED') && PAYMONGO_CONFIGURED)
+    || ($constSecretNow !== '')
+    || ($envSecretNow !== '');
+
 $hostRaw       = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
 $isLocalHost   = stripos($hostRaw, 'localhost') !== false || stripos($hostRaw, '127.0.0.1') !== false;
 $showDebug     = $isLocalHost || (isset($_GET['debug']) && $_GET['debug'] === '1');
 
-// CSRF token para sa checkout form
 if (empty($_SESSION['checkout_csrf'])) {
     $_SESSION['checkout_csrf'] = bin2hex(random_bytes(16));
 }
 $csrf_token = $_SESSION['checkout_csrf'];
 
-// Kunin ang franchise_id mula sa URL
 $franchise_id = filter_input(INPUT_GET, 'franchise_id', FILTER_VALIDATE_INT);
-
 if (!$franchise_id) {
     header("Location: cart.php");
     exit;
 }
 
-// Kunin ang cart items para sa store na ito
 $cart = $_SESSION['cart'] ?? [];
 $store_items = [];
 $total_amount = 0;
@@ -45,12 +48,10 @@ if (empty($store_items)) {
     exit;
 }
 
-// Kunin ang store info
 $stmt = $pdo->prepare("SELECT * FROM franchises WHERE id = ? LIMIT 1");
 $stmt->execute([$franchise_id]);
 $store = $stmt->fetch(PDO::FETCH_ASSOC);
 
-// Kunin ang user info
 $user_id = $_SESSION['user_id'];
 $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
 $stmt->execute([$user_id]);
@@ -58,10 +59,7 @@ $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
 $error = '';
 
-// Process order submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-
-    // CSRF check
     if (empty($_POST['csrf']) || !hash_equals($_SESSION['checkout_csrf'], (string)$_POST['csrf'])) {
         $error = "Nawala na ang session. Pindutin ang Refresh sa browser at subukan ulit.";
     } else {
@@ -73,27 +71,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($delivery_address === '') {
             $parts = [];
-            if ($house_street !== '') {
-                $parts[] = $house_street;
-            }
-            if ($barangay !== '') {
-                $parts[] = 'Brgy. ' . preg_replace('/^Brgy\.\s*/i', '', $barangay);
-            }
-            if ($city_municipality !== '') {
-                $parts[] = $city_municipality;
-            }
-            if ($province !== '') {
-                $parts[] = $province;
-            }
-            if (!empty($parts)) {
-                $parts[] = 'Philippines';
-            }
+            if ($house_street !== '') $parts[] = $house_street;
+            if ($barangay !== '') $parts[] = 'Brgy. ' . preg_replace('/^Brgy\.\s*/i', '', $barangay);
+            if ($city_municipality !== '') $parts[] = $city_municipality;
+            if ($province !== '') $parts[] = $province;
+            if (!empty($parts)) $parts[] = 'Philippines';
             $delivery_address = implode(', ', $parts);
         }
 
-        $phone            = trim($_POST['phone'] ?? '');
-        $payment_method   = 'paymongo';
-        $notes            = trim($_POST['notes'] ?? '');
+        $phone          = trim($_POST['phone'] ?? '');
+        $payment_method = 'paymongo';
+        $notes          = trim($_POST['notes'] ?? '');
 
         if (empty($province) || empty($city_municipality) || empty($barangay) || empty($house_street) || empty($delivery_address) || empty($phone)) {
             $error = "Punan ang lahat ng kinakailangang impormasyon (Province, City/Municipality, Barangay, House or Lot No., at Contact Number).";
@@ -103,11 +91,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             try {
                 $pdo->beginTransaction();
 
-                $paymentStatus = 'pending';
-
                 $stmt = $pdo->prepare("
                     INSERT INTO orders (user_id, franchise_id, total_amount, delivery_address, contact_number, payment_method, payment_status, notes, status, ordered_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NOW())
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 'pending', NOW())
                 ");
                 $stmt->execute([
                     $user_id,
@@ -116,7 +102,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $delivery_address,
                     $phone,
                     $payment_method,
-                    $paymentStatus,
                     $notes
                 ]);
                 $order_id = (int)$pdo->lastInsertId();
@@ -138,7 +123,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                     $lineItems[] = [
                         'name'     => (string) $item['name'],
-                        'amount'   => $centavos, // centavos
+                        'amount'   => $centavos,
                         'currency' => 'PHP',
                         'quantity' => (int) $item['quantity'],
                     ];
@@ -529,7 +514,6 @@ h1 {
         </div>
     <?php endif; ?>
 
-    <!-- ORDER SUMMARY -->
     <div class="card">
         <h2><i class="fa-solid fa-receipt"></i> Order Summary</h2>
         <?php foreach ($store_items as $item): ?>
@@ -547,7 +531,6 @@ h1 {
         </div>
     </div>
 
-    <!-- DELIVERY & PAYMENT FORM -->
     <form method="POST" class="card" id="checkoutForm">
         <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf_token) ?>">
 
