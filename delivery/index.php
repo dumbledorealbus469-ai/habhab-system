@@ -36,6 +36,53 @@ function normalizeDriverOrderStatus(string $raw): string
     return strtolower(trim(str_replace(['_', '-'], ' ', $raw)));
 }
 
+function resolveAllowedOrderStatusValue(PDO $pdo, string $desiredLabel): string
+{
+    static $cachedAllowed = null;
+    if ($cachedAllowed === null) {
+        $cachedAllowed = [];
+        try {
+            $colStmt = $pdo->query("SHOW COLUMNS FROM orders LIKE 'status'");
+            $colRow = $colStmt ? $colStmt->fetch(PDO::FETCH_ASSOC) : null;
+            $typeStr = (string) ($colRow['Type'] ?? '');
+            if (stripos($typeStr, 'enum(') === 0 && preg_match_all("/'((?:[^'\\\\]|\\\\.)*)'/", $typeStr, $m)) {
+                foreach ($m[1] as $val) {
+                    $cachedAllowed[] = stripslashes($val);
+                }
+            }
+        } catch (Throwable $ignored) {
+            $cachedAllowed = [];
+        }
+    }
+
+    if (empty($cachedAllowed)) {
+        return $desiredLabel;
+    }
+
+    $targetNorm = normalizeDriverOrderStatus($desiredLabel);
+    foreach ($cachedAllowed as $allowed) {
+        if (normalizeDriverOrderStatus($allowed) === $targetNorm) {
+            return $allowed;
+        }
+    }
+
+    $candidatesByBucket = [
+        'out for delivery' => ['out_for_delivery', 'Out for Delivery', 'out for delivery', 'delivering', 'on_delivery', 'in_transit', 'picked_up', 'picked up'],
+        'delivered'        => ['delivered', 'Delivered', 'completed', 'Completed'],
+        'ready to pick up' => ['ready_to_pick_up', 'Ready to pick up', 'ready for pickup', 'ready', 'preparing', 'pending'],
+    ];
+
+    foreach ($candidatesByBucket[$targetNorm] ?? [] as $cand) {
+        foreach ($cachedAllowed as $allowed) {
+            if (strcasecmp($allowed, $cand) === 0 || normalizeDriverOrderStatus($allowed) === normalizeDriverOrderStatus($cand)) {
+                return $allowed;
+            }
+        }
+    }
+
+    return $cachedAllowed[0];
+}
+
 function isGenericCustomerLabel(string $value): bool
 {
     $low = strtolower(trim($value));
@@ -217,7 +264,7 @@ function computeUniqueOrderCoords(int $orderId, string $address, float $baseLat,
 {
     $seed = crc32($orderId . '|' . strtolower(trim($address)));
     $angle = (($seed % 3600) / 3600.0) * (2.0 * M_PI);
-    $radius = 0.0025 + ((($seed >> 12) % 85) / 100.0) * 0.014;
+    $radius = 0.0028 + ((($seed >> 12) % 85) / 100.0) * 0.012;
 
     $lat = round($baseLat + ($radius * cos($angle)), 6);
     $lng = round($baseLng + ($radius * sin($angle)), 6);
@@ -263,6 +310,8 @@ function buildOrdersSelectWithCustomer(PDO $pdo, array $orderCols, string $alias
 }
 
 const MAX_ACTIVE_DRIVER_ORDERS = 3;
+$driverProfile = null;
+$driverStatus = 'available';
 
 try {
     $stmt = $pdo->prepare("SELECT * FROM delivery_drivers WHERE user_id = ? LIMIT 1");
@@ -452,8 +501,9 @@ try {
             return 0;
         }
 
-        $delSets = ["o.status = 'delivered'"];
-        $delParams = [];
+        $deliveredStatusVal = resolveAllowedOrderStatusValue($pdo, 'Delivered');
+        $delSets = ["o.status = ?"];
+        $delParams = [$deliveredStatusVal];
         if ($hasDeliveredAt) {
             $delSets[] = "o.delivered_at = NOW()";
         }
@@ -506,91 +556,108 @@ try {
             } elseif ($driverStatus === 'offline') {
                 $flashError = "Naka-set ang status mo sa OFFLINE. I-click ang Status button sa itaas upang maging AVAILABLE.";
             } elseif ($orderId > 0) {
-                $pdo->beginTransaction();
+                try {
+                    $pdo->beginTransaction();
 
-                $unfinishedCount = 0;
-                if ($ownerMatchSql !== '') {
-                    $activeCheck = $pdo->prepare("
-                        SELECT o.id, o.status FROM orders o
-                        WHERE {$ownerMatchSql}
-                        FOR UPDATE
-                    ");
-                    $activeCheck->execute($ownerMatchParams);
+                    $unfinishedCount = 0;
+                    if ($ownerMatchSql !== '') {
+                        $activeCheck = $pdo->prepare("
+                            SELECT o.id, o.status FROM orders o
+                            WHERE {$ownerMatchSql}
+                            FOR UPDATE
+                        ");
+                        $activeCheck->execute($ownerMatchParams);
 
-                    foreach ($activeCheck->fetchAll(PDO::FETCH_ASSOC) as $existingOrd) {
-                        $exNorm = normalizeDriverOrderStatus((string) ($existingOrd['status'] ?? ''));
-                        if (!in_array($exNorm, ['delivered', 'completed', 'cancelled', 'failed'], true)) {
-                            $unfinishedCount++;
-                        }
-                    }
-                }
-
-                if ($unfinishedCount >= MAX_ACTIVE_DRIVER_ORDERS) {
-                    $pdo->rollBack();
-                    $flashError = "Nasa maximum limit ka na (" . MAX_ACTIVE_DRIVER_ORDERS . " active orders). Mag-deliver muna ng isa bago mag-claim ng bago.";
-                } else {
-                    $lockOrder = $pdo->prepare("
-                        SELECT * FROM orders
-                        WHERE id = ?
-                        LIMIT 1
-                        FOR UPDATE
-                    ");
-                    $lockOrder->execute([$orderId]);
-                    $targetOrder = $lockOrder->fetch(PDO::FETCH_ASSOC);
-
-                    $normStatus = normalizeDriverOrderStatus((string) ($targetOrder['status'] ?? ''));
-                    $assignedDriver = (int) ($targetOrder['driver_id'] ?? 0);
-                    $assignedRider = (int) ($targetOrder['rider_id'] ?? 0);
-
-                    if (!$targetOrder || $assignedDriver > 0 || $assignedRider > 0 || !in_array($normStatus, ['ready to pick up', 'ready for pickup', 'ready'], true)) {
-                        $pdo->rollBack();
-                        $flashError = "Hindi na available ang Order #{$orderId} — maaaring na-claim na ito ng ibang driver o hindi na Ready to pick up.";
-                    } else {
-                        $assignSets = ["status = 'Out for Delivery'"];
-                        $assignParams = [];
-
-                        if ($hasDriverId && $driverRecordId > 0) {
-                            $assignSets[] = "driver_id = ?";
-                            $assignParams[] = $driverRecordId;
-                        }
-
-                        if ($hasRiderId) {
-                            if ($validRiderUserId !== null) {
-                                $assignSets[] = "rider_id = ?";
-                                $assignParams[] = $validRiderUserId;
-                            } else {
-                                $assignSets[] = "rider_id = NULL";
+                        foreach ($activeCheck->fetchAll(PDO::FETCH_ASSOC) as $existingOrd) {
+                            $exNorm = normalizeDriverOrderStatus((string) ($existingOrd['status'] ?? ''));
+                            if (!in_array($exNorm, ['delivered', 'completed', 'cancelled', 'failed'], true)) {
+                                $unfinishedCount++;
                             }
                         }
-
-                        $assignParams[] = $orderId;
-
-                        $claimStmt = $pdo->prepare("
-                            UPDATE orders
-                            SET " . implode(', ', $assignSets) . "
-                            WHERE id = ?
-                        ");
-                        $claimStmt->execute($assignParams);
-
-                        if (in_array('status', $driverCols, true) && $driverStatus !== 'available') {
-                            $pdo->prepare("UPDATE delivery_drivers SET status = 'available' WHERE id = ?")->execute([$driverRecordId]);
-                            $driverStatus = 'available';
-                        }
-                        if ($hasNotifTable) {
-                            $updNotif = $pdo->prepare("
-                                UPDATE driver_notifications
-                                SET driver_id = ?,
-                                    is_read = 1,
-                                    message = ?
-                                WHERE order_id = ?
-                            ");
-                            $claimMsg = "Naka-assign na sa account mo ({$userName}) ang Order #{$orderId}.";
-                            $updNotif->execute([$driverRecordId, $claimMsg, $orderId]);
-                        }
-                        $pdo->commit();
-                        $newActiveTotal = $unfinishedCount + 1;
-                        $flashSuccess = "Na-claim mo na ang Order #{$orderId}! May {$newActiveTotal} aktibo ka nang order na kailangang i-deliver.";
                     }
+
+                    if ($unfinishedCount >= MAX_ACTIVE_DRIVER_ORDERS) {
+                        $pdo->rollBack();
+                        $flashError = "Nasa maximum limit ka na (" . MAX_ACTIVE_DRIVER_ORDERS . " active orders). Mag-deliver muna ng isa bago mag-claim ng bago.";
+                    } else {
+                        $lockOrder = $pdo->prepare("
+                            SELECT * FROM orders
+                            WHERE id = ?
+                            LIMIT 1
+                            FOR UPDATE
+                        ");
+                        $lockOrder->execute([$orderId]);
+                        $targetOrder = $lockOrder->fetch(PDO::FETCH_ASSOC);
+
+                        $normStatus = normalizeDriverOrderStatus((string) ($targetOrder['status'] ?? ''));
+                        $assignedDriver = (int) ($targetOrder['driver_id'] ?? 0);
+                        $assignedRider = (int) ($targetOrder['rider_id'] ?? 0);
+
+                        $claimableStatuses = [
+                            'ready to pick up',
+                            'ready for pickup',
+                            'ready',
+                            'preparing',
+                            'confirmed',
+                            'accepted',
+                        ];
+
+                        if (!$targetOrder || $assignedDriver > 0 || $assignedRider > 0 || !in_array($normStatus, $claimableStatuses, true)) {
+                            $pdo->rollBack();
+                            $flashError = "Hindi na available ang Order #{$orderId} — maaaring na-claim na ito ng ibang driver o hindi na Ready to pick up.";
+                        } else {
+                            $activeStatusVal = resolveAllowedOrderStatusValue($pdo, 'Out for Delivery');
+                            $assignSets = ["status = ?"];
+                            $assignParams = [$activeStatusVal];
+
+                            if ($hasDriverId && $driverRecordId > 0) {
+                                $assignSets[] = "driver_id = ?";
+                                $assignParams[] = $driverRecordId;
+                            }
+
+                            if ($hasRiderId) {
+                                if ($validRiderUserId !== null) {
+                                    $assignSets[] = "rider_id = ?";
+                                    $assignParams[] = $validRiderUserId;
+                                } else {
+                                    $assignSets[] = "rider_id = NULL";
+                                }
+                            }
+
+                            $assignParams[] = $orderId;
+
+                            $claimStmt = $pdo->prepare("
+                                UPDATE orders
+                                SET " . implode(', ', $assignSets) . "
+                                WHERE id = ?
+                            ");
+                            $claimStmt->execute($assignParams);
+
+                            if (in_array('status', $driverCols, true) && $driverStatus !== 'available') {
+                                $pdo->prepare("UPDATE delivery_drivers SET status = 'available' WHERE id = ?")->execute([$driverRecordId]);
+                                $driverStatus = 'available';
+                            }
+                            if ($hasNotifTable) {
+                                $updNotif = $pdo->prepare("
+                                    UPDATE driver_notifications
+                                    SET driver_id = ?,
+                                        is_read = 1,
+                                        message = ?
+                                    WHERE order_id = ?
+                                ");
+                                $claimMsg = "Naka-assign na sa account mo ({$userName}) ang Order #{$orderId}.";
+                                $updNotif->execute([$driverRecordId, $claimMsg, $orderId]);
+                            }
+                            $pdo->commit();
+                            $newActiveTotal = $unfinishedCount + 1;
+                            $flashSuccess = "Na-claim mo na ang Order #{$orderId}! May {$newActiveTotal} aktibo ka nang order na kailangang i-deliver.";
+                        }
+                    }
+                } catch (Throwable $claimErr) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                    $flashError = "Hindi ma-claim ang Order #{$orderId}: " . $claimErr->getMessage();
                 }
             }
         }
@@ -605,9 +672,10 @@ try {
                 if (!$ordRow) {
                     $flashError = "Hindi mo pagmamay-ari ang Order #{$orderId}.";
                 } else {
-                    $updPick = $pdo->prepare("UPDATE orders o SET o.status = 'Out for Delivery' WHERE o.id = ? AND {$ownerMatchSql}");
-                    $updPick->execute(array_merge([$orderId], $ownerMatchParams));
-                    $flashSuccess = "Na-pick up mo na ang pagkain para sa Order #{$orderId} (Out for Delivery).";
+                    $pickedStatusVal = resolveAllowedOrderStatusValue($pdo, 'Out for Delivery');
+                    $updPick = $pdo->prepare("UPDATE orders o SET o.status = ? WHERE o.id = ? AND {$ownerMatchSql}");
+                    $updPick->execute(array_merge([$pickedStatusVal, $orderId], $ownerMatchParams));
+                    $flashSuccess = "Na-pick up mo na ang pagkain para sa Order #{$orderId} ({$pickedStatusVal}).";
                 }
             }
         }
@@ -774,7 +842,7 @@ try {
             FROM orders o
             {$custQueryParts['joins']}
             WHERE {$unassignedWhere}
-              AND LOWER(TRIM(REPLACE(o.status, '_', ' '))) IN ('ready to pick up', 'ready for pickup', 'ready')
+              AND LOWER(TRIM(REPLACE(o.status, '_', ' '))) IN ('ready to pick up', 'ready for pickup', 'ready', 'preparing', 'confirmed', 'accepted')
             ORDER BY o.id DESC
         ");
         $readyOrders = $readyUnassignedStmt->fetchAll(PDO::FETCH_ASSOC);
@@ -945,20 +1013,20 @@ try {
     }
     error_log('delivery/index.php error: ' . $e->getMessage());
     $flashError = "Database error: " . $e->getMessage();
-    $readyOrders = [];
-    $myActiveOrders = [];
-    $myHistoryOrders = [];
-    $notifications = [];
-    $franchisesById = [];
-    $monitoredOrder = null;
-    $receiptOrder = null;
-    $receiptItems = [];
-    $itemsByOrderId = [];
-    $receiptReportsByOrderId = [];
+    $readyOrders = $readyOrders ?? [];
+    $myActiveOrders = $myActiveOrders ?? [];
+    $myHistoryOrders = $myHistoryOrders ?? [];
+    $notifications = $notifications ?? [];
+    $franchisesById = $franchisesById ?? [];
+    $monitoredOrder = $monitoredOrder ?? null;
+    $receiptOrder = $receiptOrder ?? null;
+    $receiptItems = $receiptItems ?? [];
+    $itemsByOrderId = $itemsByOrderId ?? [];
+    $receiptReportsByOrderId = $receiptReportsByOrderId ?? [];
 }
 
-$baseDriverLat = (float) ($driverProfile['current_lat'] ?? ($_SESSION['last_gps']['lat'] ?? 10.6785));
-$baseDriverLng = (float) ($driverProfile['current_lng'] ?? ($_SESSION['last_gps']['lng'] ?? 124.7985));
+$baseDriverLat = (float) ($driverProfile['current_lat'] ?? ($_SESSION['last_gps']['lat'] ?? 10.874104));
+$baseDriverLng = (float) ($driverProfile['current_lng'] ?? ($_SESSION['last_gps']['lng'] ?? 124.513234));
 
 $orderGpsMap = [];
 foreach (array_merge($myActiveOrders, $myHistoryOrders) as $ordGpsEntry) {
@@ -970,24 +1038,29 @@ foreach (array_merge($myActiveOrders, $myHistoryOrders) as $ordGpsEntry) {
     $sessGps = $_SESSION['order_gps'][$oid] ?? null;
 
     if ($sessGps && isset($sessGps['lat'], $sessGps['lng'])) {
-        $gLat = (float) $sessGps['lat'];
-        $gLng = (float) $sessGps['lng'];
+        $dLat = (float) $sessGps['lat'];
+        $dLng = (float) $sessGps['lng'];
         $gTime = (string) ($sessGps['updated_at'] ?? date('Y-m-d H:i:s'));
         $gSource = 'Synced GPS';
     } elseif (!empty($ordGpsEntry['driver_lat']) && !empty($ordGpsEntry['driver_lng'])) {
-        $gLat = (float) $ordGpsEntry['driver_lat'];
-        $gLng = (float) $ordGpsEntry['driver_lng'];
+        $dLat = (float) $ordGpsEntry['driver_lat'];
+        $dLng = (float) $ordGpsEntry['driver_lng'];
         $gTime = (string) ($ordGpsEntry['gps_updated_at'] ?? 'Database GPS');
         $gSource = 'Order GPS';
     } else {
-        [$gLat, $gLng] = computeUniqueOrderCoords($oid, $addrGps, $baseDriverLat, $baseDriverLng);
+        $dLat = $baseDriverLat;
+        $dLng = $baseDriverLng;
         $gTime = 'Order Pin #' . $oid;
-        $gSource = 'Unique Order Location';
+        $gSource = 'Driver Base';
     }
 
+    [$destLat, $destLng] = computeUniqueOrderCoords($oid, $addrGps, $dLat, $dLng);
+
     $orderGpsMap[$oid] = [
-        'lat' => $gLat,
-        'lng' => $gLng,
+        'lat' => $dLat,
+        'lng' => $dLng,
+        'dest_lat' => $destLat,
+        'dest_lng' => $destLng,
         'updated_at' => $gTime,
         'source' => $gSource,
         'address' => $addrGps,
@@ -1036,9 +1109,11 @@ function buildOrderPayload(
         ];
     }
 
-    $gLat = (float) ($gpsInfo['lat'] ?? 10.6785);
-    $gLng = (float) ($gpsInfo['lng'] ?? 124.7985);
-    $mapsQuery = rawurlencode($address . ' (' . $gLat . ', ' . $gLng . ')');
+    $gLat = (float) ($gpsInfo['lat'] ?? 10.874104);
+    $gLng = (float) ($gpsInfo['lng'] ?? 124.513234);
+    $destLat = (float) ($gpsInfo['dest_lat'] ?? ($gLat + 0.008));
+    $destLng = (float) ($gpsInfo['dest_lng'] ?? ($gLng + 0.008));
+
     $directionsUrl = "https://www.google.com/maps/dir/?api=1&origin="
         . urlencode($gLat . ',' . $gLng)
         . "&destination=" . urlencode($address)
@@ -1064,9 +1139,10 @@ function buildOrderPayload(
         'receipt_note' => (string) ($reportRow['receipt_note'] ?? ''),
         'gps_lat' => $gLat,
         'gps_lng' => $gLng,
+        'dest_lat' => $destLat,
+        'dest_lng' => $destLng,
         'gps_updated_at' => (string) ($gpsInfo['updated_at'] ?? 'Hindi pa na-sync'),
         'gps_source' => (string) ($gpsInfo['source'] ?? 'Order Pin'),
-        'map_embed_url' => "https://maps.google.com/maps?q={$mapsQuery}&z=15&output=embed",
         'directions_url' => $directionsUrl,
         'items' => $formattedItems,
         'print_url' => 'index.php?order_id=' . $oid . '&receipt_id=' . $oid . '&print=1',
@@ -1095,7 +1171,9 @@ $activeGpsInfo = ($monitoredOrderId > 0 && isset($orderGpsMap[$monitoredOrderId]
     : [
         'lat' => $baseDriverLat,
         'lng' => $baseDriverLng,
-        'updated_at' => (string) ($driverProfile['last_seen_at'] ?? ($_SESSION['last_gps']['updated_at'] ?? 'Hindi pa na-sync')),
+        'dest_lat' => $baseDriverLat + 0.0085,
+        'dest_lng' => $baseDriverLng + 0.0085,
+        'updated_at' => (string) ($driverProfile['last_seen_at'] ?? ($_SESSION['last_gps']['updated_at'] ?? date('Y-m-d H:i:s'))),
         'source' => 'Driver Base',
         'address' => resolveOrderAddress($monitoredOrder),
         'customer' => resolveCustomerName($monitoredOrder),
@@ -1104,6 +1182,8 @@ $activeGpsInfo = ($monitoredOrderId > 0 && isset($orderGpsMap[$monitoredOrderId]
 $destinationAddress = (string) $activeGpsInfo['address'];
 $currentLat = (float) $activeGpsInfo['lat'];
 $currentLng = (float) $activeGpsInfo['lng'];
+$destLat = (float) ($activeGpsInfo['dest_lat'] ?? ($currentLat + 0.0085));
+$destLng = (float) ($activeGpsInfo['dest_lng'] ?? ($currentLng + 0.0085));
 $gpsUpdatedAt = (string) $activeGpsInfo['updated_at'];
 $gpsSourceLabel = (string) $activeGpsInfo['source'];
 
@@ -1111,9 +1191,6 @@ $googleMapsDirectionsUrl = "https://www.google.com/maps/dir/?api=1&origin="
     . urlencode($currentLat . ',' . $currentLng)
     . "&destination=" . urlencode($destinationAddress)
     . "&travelmode=driving";
-$mapEmbedUrl = "https://maps.google.com/maps?q="
-    . rawurlencode($destinationAddress . ' (' . $currentLat . ', ' . $currentLng . ')')
-    . "&z=15&output=embed";
 
 $selectableOrders = array_merge($myActiveOrders, $myHistoryOrders);
 $isAvailable = ($driverStatus === 'available');
@@ -1130,6 +1207,7 @@ $isAvailable = ($driverStatus === 'available');
 <meta name="format-detection" content="telephone=no">
 <title>Delivery Driver Dashboard | HABHAB</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <style>
 :root {
@@ -1198,7 +1276,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     margin: 0 auto;
 }
 
-/* Top Rider Banner */
 .topbar {
     display: flex;
     justify-content: space-between;
@@ -1270,7 +1347,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     background: var(--danger);
 }
 
-/* Guide Steps */
 .steps-strip {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1312,12 +1388,10 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     margin-bottom: 1px;
 }
 
-/* Quick Jump Bar (Helps riders jump cleanly on mobile) */
 .quick-jump-bar {
     display: none;
 }
 
-/* Selected Order Selector Bar */
 .focus-bar {
     display: flex;
     align-items: center;
@@ -1388,7 +1462,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     border-color: var(--accent);
 }
 
-/* Buttons */
 .btn {
     position: relative;
     z-index: 2;
@@ -1466,7 +1539,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     border-radius: 9px;
 }
 
-/* Alerts */
 .alert {
     padding: 10px 14px;
     border-radius: 12px;
@@ -1491,7 +1563,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     color: var(--danger);
 }
 
-/* Main Grid & Cards */
 .grid-2 {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr);
@@ -1571,6 +1642,24 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     color: var(--accent);
 }
 
+.gps-route-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.7rem;
+    color: var(--text-secondary);
+    margin-top: 6px;
+}
+
+.red-line-swatch {
+    display: inline-block;
+    width: 18px;
+    height: 4px;
+    border-radius: 999px;
+    background: #ef4444;
+    box-shadow: 0 0 6px rgba(239, 68, 68, 0.75);
+}
+
 .gps-status-note {
     font-size: 0.72rem;
     color: var(--text-secondary);
@@ -1578,7 +1667,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     overflow-wrap: anywhere;
 }
 
-/* Pills */
 .pill {
     display: inline-flex;
     align-items: center;
@@ -1613,7 +1701,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     color: var(--success);
 }
 
-/* Notifications */
 .notif-list {
     display: grid;
     gap: 8px;
@@ -1656,17 +1743,16 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     gap: 4px;
 }
 
-/* Map Frame */
 .map-frame {
     width: 100%;
-    height: clamp(190px, 26vw, 240px);
+    height: clamp(210px, 28vw, 255px);
     border: 1px solid var(--border-subtle);
     border-radius: 12px;
     margin-top: 9px;
     background: #101216;
+    z-index: 1;
 }
 
-/* Receipt */
 .receipt-paper {
     background: var(--bg-soft);
     border: 1px solid var(--border-subtle);
@@ -1795,7 +1881,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
     color: var(--accent);
 }
 
-/* Desktop Table */
 .table-wrap {
     width: 100%;
     overflow-x: auto;
@@ -1833,7 +1918,6 @@ th {
     align-items: center;
 }
 
-/* Mobile Order Cards */
 .mobile-order-list {
     display: none;
 }
@@ -1844,7 +1928,6 @@ th {
     padding: 8px 0;
 }
 
-/* Modals */
 .receipt-modal-backdrop {
     display: none;
     position: fixed;
@@ -1906,7 +1989,6 @@ th {
     }
 }
 
-/* Cleaner, less overwhelming cellphone layout */
 @media (max-width: 720px) {
     body {
         padding: calc(0.6rem + env(safe-area-inset-top)) 10px calc(2rem + env(safe-area-inset-bottom));
@@ -1936,7 +2018,6 @@ th {
         min-height: 38px;
     }
 
-    /* Compact 3-step horizontal pills on mobile so it doesn't take half the screen */
     .steps-strip {
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 6px;
@@ -1968,7 +2049,6 @@ th {
         line-height: 1.25;
     }
 
-    /* Section quick jump pills on mobile */
     .quick-jump-bar {
         display: flex;
         gap: 6px;
@@ -2026,7 +2106,7 @@ th {
     }
 
     .map-frame {
-        height: 185px;
+        height: 195px;
     }
 
     .order-table-wrap {
@@ -2318,6 +2398,10 @@ th {
                 <?= $monitoredOrderId > 0 ? '<strong>Order #' . $monitoredOrderId . ' (' . htmlspecialchars(resolveCustomerName($monitoredOrder), ENT_QUOTES, 'UTF-8') . '):</strong> ' : '' ?>
                 <span id="gpsDestText"><?= htmlspecialchars($destinationAddress, ENT_QUOTES, 'UTF-8') ?></span>
             </div>
+            <div class="gps-route-legend">
+                <span class="red-line-swatch"></span>
+                <span>Pulang linya: Driver patungo sa lokasyon ng order / destination</span>
+            </div>
         </div>
 
         <form id="gpsUpdateForm" method="POST" action="index.php<?= $monitoredOrderId > 0 ? '?order_id=' . $monitoredOrderId : '' ?>" class="row-actions" style="margin-top:8px;">
@@ -2335,13 +2419,7 @@ th {
 
         <div id="gpsLiveFeedback" class="gps-status-note"></div>
 
-        <iframe
-            id="liveOrderMapFrame"
-            class="map-frame"
-            loading="lazy"
-            referrerpolicy="no-referrer-when-downgrade"
-            src="<?= htmlspecialchars($mapEmbedUrl, ENT_QUOTES, 'UTF-8') ?>">
-        </iframe>
+        <div id="liveOrderMapFrame" class="map-frame" aria-label="GPS Route Map"></div>
     </div>
 </div>
 
@@ -2842,7 +2920,6 @@ th {
     <?php endif; ?>
 </div>
 
-<!-- Order Receipt Modal -->
 <div class="receipt-modal-backdrop" id="orderReceiptModal" role="dialog" aria-modal="true" aria-labelledby="modalReceiptTitle">
     <div class="receipt-modal-dialog">
         <div class="receipt-modal-head">
@@ -2922,7 +2999,6 @@ th {
     </div>
 </div>
 
-<!-- Rider Pre-Send Receipt Verification Modal -->
 <div class="receipt-modal-backdrop" id="riderConfirmReceiptModal" role="dialog" aria-modal="true" aria-labelledby="rcModalTitle">
     <div class="receipt-modal-dialog" style="max-width:560px;">
         <div class="receipt-modal-head">
@@ -2992,6 +3068,7 @@ th {
 </div>
 </div>
 
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
 (function () {
     var ordersData = <?= json_encode($orderPayloadsMap, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
@@ -3000,6 +3077,75 @@ th {
     var proceedToSendBtn = document.getElementById('modalProceedToSendBtn');
     var currentModalOrderId = null;
     var lastTrigger = null;
+    var confirmModal = document.getElementById('riderConfirmReceiptModal');
+
+    var initLat = <?= json_encode($currentLat) ?>;
+    var initLng = <?= json_encode($currentLng) ?>;
+    var initDestLat = <?= json_encode($destLat) ?>;
+    var initDestLng = <?= json_encode($destLng) ?>;
+    var initDestLabel = <?= json_encode($destinationAddress) ?>;
+
+    var leafletMap = null;
+    var driverMarker = null;
+    var destMarker = null;
+    var redRouteLine = null;
+
+    function renderRedLineMap(dLat, dLng, destLat, destLng, destLabel) {
+        var mapEl = document.getElementById('liveOrderMapFrame');
+        if (!mapEl || typeof L === 'undefined') return;
+
+        var lat1 = Number(dLat) || 10.874104;
+        var lng1 = Number(dLng) || 124.513234;
+        var lat2 = Number(destLat);
+        var lng2 = Number(destLng);
+
+        if (isNaN(lat2) || isNaN(lng2) || (lat1 === lat2 && lng1 === lng2)) {
+            lat2 = lat1 + 0.0085;
+            lng2 = lng1 + 0.0085;
+        }
+
+        if (!leafletMap) {
+            leafletMap = L.map('liveOrderMapFrame', { zoomControl: true }).setView([lat1, lng1], 14);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19,
+                attribution: '&copy; OpenStreetMap'
+            }).addTo(leafletMap);
+        }
+
+        if (driverMarker) leafletMap.removeLayer(driverMarker);
+        if (destMarker) leafletMap.removeLayer(destMarker);
+        if (redRouteLine) leafletMap.removeLayer(redRouteLine);
+
+        driverMarker = L.circleMarker([lat1, lng1], {
+            radius: 8,
+            color: '#ffffff',
+            weight: 2,
+            fillColor: '#38bdf8',
+            fillOpacity: 0.95
+        }).addTo(leafletMap).bindPopup('<strong>Driver Location</strong><br>' + lat1.toFixed(6) + ', ' + lng1.toFixed(6));
+
+        destMarker = L.circleMarker([lat2, lng2], {
+            radius: 9,
+            color: '#ffffff',
+            weight: 2,
+            fillColor: '#ef4444',
+            fillOpacity: 0.95
+        }).addTo(leafletMap).bindPopup('<strong>Destination</strong><br>' + (destLabel || 'Delivery Address'));
+
+        redRouteLine = L.polyline([[lat1, lng1], [lat2, lng2]], {
+            color: '#ef4444',
+            weight: 4,
+            opacity: 0.92,
+            dashArray: '8, 6'
+        }).addTo(leafletMap);
+
+        var bounds = L.latLngBounds([[lat1, lng1], [lat2, lng2]]);
+        leafletMap.fitBounds(bounds, { padding: [26, 26], maxZoom: 16 });
+    }
+
+    window.addEventListener('load', function () {
+        renderRedLineMap(initLat, initLng, initDestLat, initDestLng, initDestLabel);
+    });
 
     function lockBodyScroll() {
         document.body.style.overflow = 'hidden';
@@ -3113,7 +3259,6 @@ th {
         });
     }
 
-    var confirmModal = document.getElementById('riderConfirmReceiptModal');
     var rcCloseBtn = document.getElementById('rcCloseBtn');
     var rcCancelBtn = document.getElementById('rcCancelBtn');
     var rcCheckDetails = document.getElementById('rcCheckDetails');
@@ -3254,7 +3399,6 @@ th {
         btn.addEventListener('click', function () {
             var oid = btn.getAttribute('data-order-id') || '';
             var d = ordersData[String(oid)];
-            var mapFrame = document.getElementById('liveOrderMapFrame');
             var dirLink = document.getElementById('gpsDirectionsLink');
             var coordsEl = document.getElementById('gpsCoordsText');
             var updatedEl = document.getElementById('gpsUpdatedText');
@@ -3265,7 +3409,6 @@ th {
             var ordIn = document.getElementById('gpsActiveOrderInput');
 
             if (d) {
-                if (mapFrame && d.map_embed_url) mapFrame.src = d.map_embed_url;
                 if (dirLink && d.directions_url) dirLink.href = d.directions_url;
                 if (coordsEl) coordsEl.textContent = Number(d.gps_lat).toFixed(6) + ', ' + Number(d.gps_lng).toFixed(6);
                 if (updatedEl) updatedEl.textContent = d.gps_updated_at || '';
@@ -3274,6 +3417,7 @@ th {
                 if (latIn) latIn.value = String(d.gps_lat);
                 if (lngIn) lngIn.value = String(d.gps_lng);
                 if (ordIn) ordIn.value = String(d.id || oid);
+                renderRedLineMap(d.gps_lat, d.gps_lng, d.dest_lat, d.dest_lng, d.delivery_address);
             }
             var card = document.getElementById('liveGpsCard');
             if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -3296,10 +3440,10 @@ th {
 
     if (simBtn) {
         simBtn.addEventListener('click', function () {
-            var baseLat = latInput ? parseFloat(latInput.value) : 10.6785;
-            var baseLng = lngInput ? parseFloat(lngInput.value) : 124.7985;
-            var nextLat = (isNaN(baseLat) ? 10.6785 : baseLat) + 0.0008;
-            var nextLng = (isNaN(baseLng) ? 124.7985 : baseLng) + 0.0006;
+            var baseLat = latInput ? parseFloat(latInput.value) : 10.874104;
+            var baseLng = lngInput ? parseFloat(lngInput.value) : 124.513234;
+            var nextLat = (isNaN(baseLat) ? 10.874104 : baseLat) + 0.0008;
+            var nextLng = (isNaN(baseLng) ? 124.513234 : baseLng) + 0.0006;
             simBtn.disabled = true;
             simBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
             submitCoords(nextLat, nextLng);
