@@ -1,12 +1,13 @@
 <?php
-$host = 'localhost';
-$dbname = 'habhab_db';
-$username = 'root';
-$password = '';
+$host = 'brv30c09hin8c8ro83hp-mysql.services.clever-cloud.com';
+$port = '3306';
+$dbname = 'brv30c09hin8c8ro83hp';
+$username = 'ut16vf6j15l53hxx';
+$password = 'xHs5c6HvOzu1dzYjGZjZ';
 
 try {
     $pdo = new PDO(
-        "mysql:host=$host;dbname=$dbname;charset=utf8mb4",
+        "mysql:host=$host;port=$port;dbname=$dbname;charset=utf8mb4",
         $username,
         $password
     );
