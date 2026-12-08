@@ -9,7 +9,9 @@ require_role(['customer']);
 
 // PAYMONGO-ONLY checkout
 $paymongoReady = defined('PAYMONGO_CONFIGURED') && PAYMONGO_CONFIGURED;
-$isLocalHost   = in_array(strtolower((string) ($_SERVER['HTTP_HOST'] ?? '')), ['localhost', '127.0.0.1'], true);
+$hostRaw       = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+$isLocalHost   = stripos($hostRaw, 'localhost') !== false || stripos($hostRaw, '127.0.0.1') !== false;
+$showDebug     = $isLocalHost || (isset($_GET['debug']) && $_GET['debug'] === '1');
 
 // CSRF token para sa checkout form
 if (empty($_SESSION['checkout_csrf'])) {
@@ -143,9 +145,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $baseUrl = defined('APP_BASE_URL') ? rtrim((string) APP_BASE_URL, '/') : '';
                 if ($baseUrl === '') {
-                    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-                    $host   = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
-                    $baseUrl = $scheme . '://' . $host . '/habhab';
+                    $scheme = (
+                        (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
+                        (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string) $_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
+                    ) ? 'https' : 'http';
+                    $prefix = $isLocalHost ? '/habhab' : '';
+                    $baseUrl = $scheme . '://' . $hostRaw . $prefix;
                 }
 
                 $successUrl = $baseUrl . '/customer/paymongo_success.php?order_id=' . $order_id;
@@ -164,7 +169,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 try {
                     $session = PayMongo::createCheckoutSession($payload);
                 } catch (Throwable $pmErr) {
-                    // Kung ayaw ng qrph/gcash/card combo sa account, subukan ang qrph lang
+                    error_log('HABHAB PayMongo primary payload failed: ' . $pmErr->getMessage());
                     $payload['payment_method_types'] = ['qrph'];
                     $session = PayMongo::createCheckoutSession($payload);
                 }
@@ -191,7 +196,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 error_log('HABHAB checkout error: ' . $e->getMessage());
                 $error = "Hindi makapaghanda ang online payment gamit ang PayMongo. Subukan ulit o kontakin ang admin.";
-                if ($isLocalHost) {
+                if ($showDebug) {
                     $error .= " [Debug: " . $e->getMessage() . "]";
                 }
             }
