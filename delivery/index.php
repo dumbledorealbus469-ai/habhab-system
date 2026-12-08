@@ -649,6 +649,14 @@ if ($pdo instanceof PDO) {
 
         $notifCheck = $pdo->query("SHOW TABLES LIKE 'driver_notifications'");
         $hasNotifTable = $notifCheck && $notifCheck->fetch();
+        if ($hasNotifTable) {
+            // Customer names and delivery addresses can exceed the old VARCHAR limit.
+            $notifMessageCol = $pdo->query("SHOW COLUMNS FROM driver_notifications LIKE 'message'")->fetch(PDO::FETCH_ASSOC);
+            $notifMessageType = strtolower((string) ($notifMessageCol['Type'] ?? ''));
+            if ($notifMessageCol && !preg_match('/^(tinytext|text|mediumtext|longtext)(?:\\s|$)/', $notifMessageType)) {
+                $pdo->exec("ALTER TABLE driver_notifications MODIFY message TEXT NOT NULL");
+            }
+        }
 
         $ordersColsStmt = $pdo->query("SHOW COLUMNS FROM orders");
         $orderCols = array_column($ordersColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
