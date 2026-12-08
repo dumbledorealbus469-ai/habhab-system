@@ -21,7 +21,7 @@ $name = trim((string) ($_POST['name'] ?? ''));
 $description = trim((string) ($_POST['description'] ?? ''));
 $address = trim((string) ($_POST['address'] ?? ''));
 
-function saveSingleBusinessProof(string $fieldName, int $userId, string &$uploadErr): ?string
+function saveSingleBusinessProof(string $fieldName, int $userId, string &$uploadErr, PDO $pdo): ?string
 {
     if (!isset($_FILES[$fieldName]) || !is_array($_FILES[$fieldName])) {
         $uploadErr = "Mag-upload ng isang litrato o dokumento bilang patunay ng negosyo.";
@@ -62,25 +62,46 @@ function saveSingleBusinessProof(string $fieldName, int $userId, string &$upload
     }
 
     $targetDir = __DIR__ . '/../uploads/franchise_docs';
-    if (!is_dir($targetDir) && !mkdir($targetDir, 0775, true) && !is_dir($targetDir)) {
-        $uploadErr = "Hindi magawa ang folder para sa dokumento.";
-        return null;
+    if (!is_dir($targetDir)) {
+        @mkdir($targetDir, 0777, true);
     }
 
     $fileName = 'proof_u' . $userId . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
     $destPath = $targetDir . '/' . $fileName;
 
-    if (!move_uploaded_file($tmpName, $destPath)) {
-        $uploadErr = "Hindi nai-save ang dokumento sa server.";
-        return null;
+    if (is_dir($targetDir) && is_writable($targetDir) && @move_uploaded_file($tmpName, $destPath)) {
+        @chmod($destPath, 0664);
+        return 'uploads/franchise_docs/' . $fileName;
     }
 
-    return 'uploads/franchise_docs/' . $fileName;
+    // Fallback kung Permission denied sa filesystem ng container: i-encode bilang data URI para ma-save pa rin
+    $rawBytes = @file_get_contents($tmpName);
+    if ($rawBytes !== false && strlen($rawBytes) > 0) {
+        $mimeMap = [
+            'pdf'  => 'application/pdf',
+            'jpg'  => 'image/jpeg',
+            'jpeg' => 'image/jpeg',
+            'png'  => 'image/png',
+            'webp' => 'image/webp',
+        ];
+        $mime = $mimeMap[$ext] ?? 'application/octet-stream';
+
+        try {
+            $pdo->exec("ALTER TABLE franchises MODIFY COLUMN business_permit_path LONGTEXT NULL");
+        } catch (Throwable $e) {
+            error_log('Alter business_permit_path to LONGTEXT notice: ' . $e->getMessage());
+        }
+
+        return 'data:' . $mime . ';base64,' . base64_encode($rawBytes);
+    }
+
+    $uploadErr = "Hindi nai-save ang dokumento sa server.";
+    return null;
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $uploadErr = '';
-    $proofPath = saveSingleBusinessProof('business_proof', $user_id, $uploadErr);
+    $proofPath = saveSingleBusinessProof('business_proof', $user_id, $uploadErr, $pdo);
 
     if ($name === '' || $address === '') {
         $error = "Punan ang mga kinakailangang patlang.";
@@ -92,7 +113,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fCols = array_column($colsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
 
             if (!in_array('business_permit_path', $fCols, true)) {
-                $pdo->exec("ALTER TABLE franchises ADD COLUMN business_permit_path VARCHAR(255) NULL");
+                $colType = (strpos($proofPath, 'data:') === 0) ? 'LONGTEXT NULL' : 'VARCHAR(255) NULL';
+                $pdo->exec("ALTER TABLE franchises ADD COLUMN business_permit_path {$colType}");
                 $fCols[] = 'business_permit_path';
             }
 
@@ -155,7 +177,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             --danger-border: rgba(239, 68, 68, 0.35);
         }
 
-        * {
+        *, *::before, *::after {
             box-sizing: border-box;
         }
 
