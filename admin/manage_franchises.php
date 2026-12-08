@@ -28,13 +28,36 @@ function normalizeFranchiseStatus($raw): string {
     return $s;
 }
 
-function execIfTableExists(PDO $pdo, string $sql, array $params = []): void {
+function execIfPossible(PDO $pdo, string $sql, array $params = []): void {
     try {
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
+    } catch (Throwable $e) {
+        error_log('Optional SQL step notice: ' . $e->getMessage());
+    }
+}
+
+function ensureBlockedStatusSupported(PDO $pdo): void {
+    try {
+        $pdo->exec("ALTER TABLE `franchises` MODIFY COLUMN `status` VARCHAR(30) NOT NULL DEFAULT 'pending'");
+        $pdo->exec("UPDATE `franchises` SET `status` = LOWER(TRIM(`status`)) WHERE `status` IS NOT NULL");
+        $pdo->exec("ALTER TABLE `franchises` MODIFY COLUMN `status` ENUM('pending', 'active', 'rejected', 'blocked') NOT NULL DEFAULT 'pending'");
+    } catch (Throwable $e) {
+        error_log('Auto-alter franchises.status failed: ' . $e->getMessage());
+    }
+}
+
+function updateFranchiseStatusWithRetry(PDO $pdo, int $id, string $newStatus): int {
+    try {
+        $stmt = $pdo->prepare("UPDATE `franchises` SET `status` = ? WHERE `id` = ?");
+        $stmt->execute([$newStatus, $id]);
+        return $stmt->rowCount();
     } catch (PDOException $e) {
-        // Balewalain kung wala ang partikular na table/column; i-log lang para sa debug
-        error_log('Cleanup optional table notice: ' . $e->getMessage());
+        // Subukang ayusin ang status ENUM/column kapag nag-truncate o nag-reject ng value
+        ensureBlockedStatusSupported($pdo);
+        $stmt = $pdo->prepare("UPDATE `franchises` SET `status` = ? WHERE `id` = ?");
+        $stmt->execute([$newStatus, $id]);
+        return $stmt->rowCount();
     }
 }
 
@@ -48,66 +71,69 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         $error = "⚠️ Invalid franchise ID.";
     } elseif ($action === 'block') {
         try {
-            $stmt = $pdo->prepare("UPDATE franchises SET status = 'blocked' WHERE id = ?");
-            $stmt->execute([$id]);
-            header("Location: manage_franchises.php?msg=blocked");
-            exit;
-        } catch (PDOException $e) {
+            $affected = updateFranchiseStatusWithRetry($pdo, $id, 'blocked');
+            if ($affected >= 0) {
+                header("Location: manage_franchises.php?msg=blocked");
+                exit;
+            }
+        } catch (Throwable $e) {
             error_log('Block franchise error: ' . $e->getMessage());
             $error = "❌ Error blocking franchise.";
             if ($showDebug) {
-                $error .= " [SQL Error: " . $e->getMessage() . "]";
+                $error .= " [Error: " . $e->getMessage() . "]";
             }
         }
     } elseif ($action === 'unblock' || $action === 'activate') {
         try {
-            $stmt = $pdo->prepare("UPDATE franchises SET status = 'active' WHERE id = ?");
-            $stmt->execute([$id]);
+            updateFranchiseStatusWithRetry($pdo, $id, 'active');
             header("Location: manage_franchises.php?msg=unblocked");
             exit;
-        } catch (PDOException $e) {
+        } catch (Throwable $e) {
             error_log('Unblock franchise error: ' . $e->getMessage());
             $error = "❌ Error unblocking franchise.";
             if ($showDebug) {
-                $error .= " [SQL Error: " . $e->getMessage() . "]";
+                $error .= " [Error: " . $e->getMessage() . "]";
             }
         }
     } elseif ($action === 'delete') {
         try {
-            $docStmt = $pdo->prepare("SELECT business_permit_path FROM franchises WHERE id = ? LIMIT 1");
+            $docStmt = $pdo->prepare("SELECT business_permit_path FROM `franchises` WHERE `id` = ? LIMIT 1");
             $docStmt->execute([$id]);
             $oldDoc = $docStmt->fetchColumn();
 
             $pdo->beginTransaction();
 
             try {
-                $stmt = $pdo->prepare("DELETE FROM franchises WHERE id = ?");
+                $stmt = $pdo->prepare("DELETE FROM `franchises` WHERE `id` = ?");
                 $stmt->execute([$id]);
             } catch (PDOException $fkErr) {
-                // Linisin ang mga kaugnay na child rows sa tamang pagkakasunod-sunod
-                execIfTableExists(
+                // Linisin ang mga child tables na maaaring may foreign key sa orders, carts, o franchises
+                execIfPossible(
                     $pdo,
-                    "DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE franchise_id = ?)",
+                    "DELETE FROM `order_items` WHERE `order_id` IN (SELECT `id` FROM `orders` WHERE `franchise_id` = ?)",
                     [$id]
                 );
-                execIfTableExists(
+                execIfPossible(
                     $pdo,
-                    "DELETE FROM delivery_receipt_reports WHERE order_id IN (SELECT id FROM orders WHERE franchise_id = ?)",
+                    "DELETE FROM `delivery_receipt_reports` WHERE `order_id` IN (SELECT `id` FROM `orders` WHERE `franchise_id` = ?)",
                     [$id]
                 );
-                execIfTableExists($pdo, "DELETE FROM delivery_receipt_reports WHERE franchise_id = ?", [$id]);
-                execIfTableExists($pdo, "DELETE FROM orders WHERE franchise_id = ?", [$id]);
+                execIfPossible($pdo, "DELETE FROM `delivery_receipt_reports` WHERE `franchise_id` = ?", [$id]);
+                execIfPossible($pdo, "DELETE FROM `orders` WHERE `franchise_id` = ?", [$id]);
 
-                execIfTableExists(
+                execIfPossible(
                     $pdo,
-                    "DELETE FROM cart_items WHERE cart_id IN (SELECT id FROM carts WHERE franchise_id = ?)",
+                    "DELETE FROM `cart_items` WHERE `cart_id` IN (SELECT `id` FROM `carts` WHERE `franchise_id` = ?)",
                     [$id]
                 );
-                execIfTableExists($pdo, "DELETE FROM carts WHERE franchise_id = ?", [$id]);
-                execIfTableExists($pdo, "DELETE FROM menu WHERE franchise_id = ?", [$id]);
-                execIfTableExists($pdo, "DELETE FROM foods WHERE franchise_id = ?", [$id]);
+                execIfPossible($pdo, "DELETE FROM `carts` WHERE `franchise_id` = ?", [$id]);
 
-                $stmt = $pdo->prepare("DELETE FROM franchises WHERE id = ?");
+                execIfPossible($pdo, "DELETE FROM `menu` WHERE `franchise_id` = ?", [$id]);
+                execIfPossible($pdo, "DELETE FROM `foods` WHERE `franchise_id` = ?", [$id]);
+                execIfPossible($pdo, "DELETE FROM `driver_notifications` WHERE `franchise_id` = ?", [$id]);
+                execIfPossible($pdo, "DELETE FROM `delivery_drivers` WHERE `franchise_id` = ?", [$id]);
+
+                $stmt = $pdo->prepare("DELETE FROM `franchises` WHERE `id` = ?");
                 $stmt->execute([$id]);
             }
 
@@ -136,26 +162,25 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             error_log('Delete franchise error: ' . $e->getMessage());
             $error = "❌ Error deleting franchise.";
             if ($showDebug) {
-                $error .= " [SQL Error: " . $e->getMessage() . "]";
+                $error .= " [Error: " . $e->getMessage() . "]";
             }
         }
     } elseif (in_array($action, ['approve', 'reject'], true)) {
         $newStatus = ($action === 'approve') ? 'active' : 'rejected';
         try {
-            $stmt = $pdo->prepare("UPDATE franchises SET status = ? WHERE id = ?");
-            $stmt->execute([$newStatus, $id]);
-            if ($stmt->rowCount() > 0) {
+            $rowCount = updateFranchiseStatusWithRetry($pdo, $id, $newStatus);
+            if ($rowCount > 0) {
                 $msg = ($action === 'approve')
                     ? "✅ Franchise application successfully approved and active!"
                     : "❌ Franchise application has been rejected!";
             } else {
                 $error = "⚠️ Franchise could not be found.";
             }
-        } catch (PDOException $e) {
+        } catch (Throwable $e) {
             error_log('Update franchise status error: ' . $e->getMessage());
             $error = "⚠️ Unable to update the franchise status. Please try again.";
             if ($showDebug) {
-                $error .= " [SQL Error: " . $e->getMessage() . "]";
+                $error .= " [Error: " . $e->getMessage() . "]";
             }
         }
     }
