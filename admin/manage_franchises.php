@@ -9,6 +9,7 @@ require_role(['admin']);
 
 $msg = '';
 $error = '';
+$showDebug = (isset($_GET['debug']) && $_GET['debug'] === '1');
 
 function normalizeFranchiseStatus($raw): string {
     $s = strtolower(trim((string) $raw));
@@ -44,6 +45,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         } catch (PDOException $e) {
             error_log('Block franchise error: ' . $e->getMessage());
             $error = "❌ Error blocking franchise.";
+            if ($showDebug) {
+                $error .= " [SQL Error: " . $e->getMessage() . "]";
+            }
         }
     } elseif ($action === 'unblock' || $action === 'activate') {
         try {
@@ -54,6 +58,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         } catch (PDOException $e) {
             error_log('Unblock franchise error: ' . $e->getMessage());
             $error = "❌ Error unblocking franchise.";
+            if ($showDebug) {
+                $error .= " [SQL Error: " . $e->getMessage() . "]";
+            }
         }
     } elseif ($action === 'delete') {
         try {
@@ -75,6 +82,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         } catch (PDOException $e) {
             error_log('Delete franchise error: ' . $e->getMessage());
             $error = "❌ Error deleting franchise.";
+            if ($showDebug) {
+                $error .= " [SQL Error: " . $e->getMessage() . "]";
+            }
         }
     } elseif (in_array($action, ['approve', 'reject'], true)) {
         $newStatus = ($action === 'approve') ? 'active' : 'rejected';
@@ -91,6 +101,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         } catch (PDOException $e) {
             error_log('Update franchise status error: ' . $e->getMessage());
             $error = "⚠️ Unable to update the franchise status. Please try again.";
+            if ($showDebug) {
+                $error .= " [SQL Error: " . $e->getMessage() . "]";
+            }
         }
     }
 }
