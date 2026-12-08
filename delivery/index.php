@@ -10,6 +10,18 @@ if (!defined('MAX_ACTIVE_DRIVER_ORDERS')) {
     define('MAX_ACTIVE_DRIVER_ORDERS', 3);
 }
 
+/**
+ * Opsyonal na manual override kung ayaw mong iasa sa env/config files.
+ * Palitan lang ang mga value sa ibaba kung kailangan, o iwanang '' upang gamitin ang env/config files.
+ */
+$MANUAL_DB = [
+    'host' => '',
+    'port' => '',
+    'dbname' => '',
+    'user' => '',
+    'pass' => '',
+];
+
 $flashSuccess = '';
 $flashError = '';
 
@@ -38,41 +50,68 @@ $dbConfigCandidates = [
 $pdo = null;
 $dbErrorDetails = [];
 
-foreach ($dbConfigCandidates as $cfgPath) {
-    if (!is_file($cfgPath)) {
-        continue;
-    }
+if (
+    trim((string) ($MANUAL_DB['host'] ?? '')) !== ''
+    && trim((string) ($MANUAL_DB['dbname'] ?? '')) !== ''
+    && trim((string) ($MANUAL_DB['user'] ?? '')) !== ''
+) {
+    $mHost = trim((string) $MANUAL_DB['host']);
+    $mPort = trim((string) ($MANUAL_DB['port'] ?: '3306'));
+    $mDb = trim((string) $MANUAL_DB['dbname']);
+    $mUser = trim((string) $MANUAL_DB['user']);
+    $mPass = (string) ($MANUAL_DB['pass'] ?? '');
     try {
-        require_once $cfgPath;
-    } catch (Throwable $incErr) {
-        $dbErrorDetails[] = basename($cfgPath) . ': ' . $incErr->getMessage();
+        $pdo = new PDO(
+            "mysql:host={$mHost};port={$mPort};dbname={$mDb};charset=utf8mb4",
+            $mUser,
+            $mPass,
+            [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            ]
+        );
+    } catch (Throwable $manErr) {
+        $dbErrorDetails[] = "Manual({$mHost}:{$mPort}/{$mDb}, user={$mUser}): " . $manErr->getMessage();
     }
+}
 
-    foreach (['pdo', 'conn', 'db', 'database', 'dbh'] as $varName) {
-        if (isset($$varName) && $$varName instanceof PDO) {
-            $pdo = $$varName;
-            break 2;
+if (!($pdo instanceof PDO)) {
+    foreach ($dbConfigCandidates as $cfgPath) {
+        if (!is_file($cfgPath)) {
+            continue;
         }
-    }
+        try {
+            require_once $cfgPath;
+        } catch (Throwable $incErr) {
+            $dbErrorDetails[] = basename($cfgPath) . ': ' . $incErr->getMessage();
+        }
 
-    foreach (['mysqli', 'conn', 'db', 'link'] as $mVar) {
-        if (isset($$mVar) && $$mVar instanceof mysqli && !$$mVar->connect_errno) {
-            $mHost = (string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: '127.0.0.1');
-            $mPort = (string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: '3306');
-            $mName = (string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: '');
-            if ($mName !== '') {
-                try {
-                    $pdo = new PDO(
-                        "mysql:host={$mHost};port={$mPort};dbname={$mName};charset=utf8mb4",
-                        (string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: 'root'),
-                        (string) (getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: ''),
-                        [
-                            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                        ]
-                    );
-                    break 2;
-                } catch (Throwable $ignored) {
+        foreach (['pdo', 'conn', 'db', 'database', 'dbh'] as $varName) {
+            if (isset($$varName) && $$varName instanceof PDO) {
+                $pdo = $$varName;
+                break 2;
+            }
+        }
+
+        foreach (['mysqli', 'conn', 'db', 'link'] as $mVar) {
+            if (isset($$mVar) && $$mVar instanceof mysqli && !$$mVar->connect_errno) {
+                $mHost = (string) (getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: '127.0.0.1');
+                $mPort = (string) (getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: '3306');
+                $mName = (string) (getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: '');
+                if ($mName !== '') {
+                    try {
+                        $pdo = new PDO(
+                            "mysql:host={$mHost};port={$mPort};dbname={$mName};charset=utf8mb4",
+                            (string) (getenv('DB_USER') ?: getenv('MYSQLUSER') ?: 'root'),
+                            (string) (getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: ''),
+                            [
+                                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                            ]
+                        );
+                        break 2;
+                    } catch (Throwable $ignored) {
+                    }
                 }
             }
         }
