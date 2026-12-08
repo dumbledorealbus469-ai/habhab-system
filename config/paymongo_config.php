@@ -1,12 +1,15 @@
 <?php
-// Ilagay sa pinakataas ng config/paymongo.php (bago ang line 72)
-$pmEnvKey = getenv('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')
+if (file_exists(__DIR__ . '/paymongo_config.php')) {
+    require_once __DIR__ . '/paymongo_config.php';
+}
+
+$pmRawKey = getenv('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')
     ?: ($_ENV['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? ($_SERVER['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? ''));
 
 $pmKey = trim((string) (
     (defined('sk_test_DAnY85PGi6mdKL4Z75WBFFhR') && trim((string) PAYMONGO_SECRET_KEY) !== '')
         ? PAYMONGO_SECRET_KEY
-        : $pmEnvKey
+        : $pmRawKey
 ));
 
 if (!defined('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')) {
@@ -14,7 +17,11 @@ if (!defined('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')) {
 }
 
 if (!defined('PAYMONGO_CONFIGURED')) {
-    define('PAYMONGO_CONFIGURED', $pmKey !== '');
+    define('PAYMONGO_CONFIGURED', PAYMONGO_SECRET_KEY !== '');
+}
+
+if (!defined('PAYMONGO_PAYMENT_METHODS')) {
+    define('PAYMONGO_PAYMENT_METHODS', []);
 }
 
 if (!class_exists('PayMongo')) {
