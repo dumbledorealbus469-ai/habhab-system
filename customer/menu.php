@@ -1,11 +1,73 @@
 <?php
-session_start();
+ob_start();
+
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
 require_once '../includes/helpers.php';
 require_once '../config/db_connect.php';
 
 // Customer access only
 require_login();
 //require_role(['customer']);
+
+$primary_upload_dir = __DIR__ . '/../uploads/menu/';
+$primary_upload_url = '../uploads/menu/';
+$tmp_upload_dir = rtrim(sys_get_temp_dir(), '/\\') . '/habhab_uploads/menu/';
+
+$find_image_path = function (?string $filename) use ($primary_upload_dir, $tmp_upload_dir): ?string {
+    if (empty($filename)) {
+        return null;
+    }
+    $clean = basename($filename);
+    if ($clean === '' || $clean === '.' || $clean === '..') {
+        return null;
+    }
+    $p1 = $primary_upload_dir . $clean;
+    if (is_file($p1)) {
+        return $p1;
+    }
+    $p2 = $tmp_upload_dir . $clean;
+    if (is_file($p2)) {
+        return $p2;
+    }
+    return null;
+};
+
+$get_image_url = function (string $filename) use ($primary_upload_dir, $primary_upload_url): string {
+    $clean = basename($filename);
+    if (is_file($primary_upload_dir . $clean)) {
+        return $primary_upload_url . rawurlencode($clean);
+    }
+    return '?serve_img=' . rawurlencode($clean) . (isset($_GET['id']) ? '&id=' . (int)$_GET['id'] : '');
+};
+
+// Serve image if stored in fallback temp directory
+if (isset($_GET['serve_img']) && $_GET['serve_img'] !== '') {
+    $img_file = $find_image_path((string)$_GET['serve_img']);
+    if ($img_file && is_file($img_file)) {
+        $mime = 'image/jpeg';
+        if (function_exists('finfo_open')) {
+            $fi = finfo_open(FILEINFO_MIME_TYPE);
+            if ($fi) {
+                $detected = finfo_file($fi, $img_file);
+                if ($detected) {
+                    $mime = $detected;
+                }
+                finfo_close($fi);
+            }
+        }
+        ob_end_clean();
+        header('Content-Type: ' . $mime);
+        header('Content-Length: ' . filesize($img_file));
+        header('Cache-Control: public, max-age=3600');
+        readfile($img_file);
+        exit;
+    }
+    http_response_code(404);
+    exit;
+}
 
 // Get franchise ID from URL
 $franchise_id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
@@ -50,9 +112,6 @@ if (!$store) {
     $stmt->execute([$franchise_id]);
     $menu_items = $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
-
-// Image folder
-$upload_url = '../uploads/menu/';
 
 // Count categories
 $categories = [];
@@ -135,7 +194,6 @@ $total_items = count($menu_items);
             padding: clamp(1.15rem, 3vw, 2rem) 0 clamp(2.5rem, 5vw, 4rem);
         }
 
-        /* BACK LINK */
         .back-link {
             display: inline-flex;
             align-items: center;
@@ -159,7 +217,6 @@ $total_items = count($menu_items);
             transform: translateX(-2px);
         }
 
-        /* CART BUTTON */
         .cart-button {
             position: fixed;
             bottom: calc(20px + env(safe-area-inset-bottom));
@@ -199,7 +256,6 @@ $total_items = count($menu_items);
             text-align: center;
         }
 
-        /* TOAST NOTIFICATION */
         .cart-toast {
             position: fixed;
             bottom: calc(74px + env(safe-area-inset-bottom));
@@ -235,7 +291,6 @@ $total_items = count($menu_items);
             color: #f87171;
         }
 
-        /* STORE HERO */
         .store-hero {
             position: relative;
             padding: clamp(1.25rem, 3.2vw, 2rem) clamp(1.35rem, 3.5vw, 2.25rem);
@@ -325,7 +380,6 @@ $total_items = count($menu_items);
             margin-top: 0.6rem;
         }
 
-        /* STAT CARDS */
         .menu-stats {
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 210px));
@@ -372,7 +426,6 @@ $total_items = count($menu_items);
             text-transform: uppercase;
         }
 
-        /* MENU HEADING */
         .menu-heading {
             display: flex;
             justify-content: space-between;
@@ -404,7 +457,6 @@ $total_items = count($menu_items);
             text-transform: uppercase;
         }
 
-        /* SEARCH */
         .search-wrapper {
             position: relative;
             width: 100%;
@@ -443,7 +495,6 @@ $total_items = count($menu_items);
             color: var(--text-muted);
         }
 
-        /* CATEGORY FILTERS */
         .category-filters {
             display: flex;
             gap: 7px;
@@ -476,7 +527,6 @@ $total_items = count($menu_items);
             border-color: var(--accent);
         }
 
-        /* MENU GRID */
         .menu-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
@@ -665,7 +715,6 @@ $total_items = count($menu_items);
             cursor: not-allowed;
         }
 
-        /* EMPTY STATE */
         .empty-state {
             text-align: center;
             padding: clamp(2.5rem, 6vw, 3.5rem) 1.5rem;
@@ -866,7 +915,6 @@ $total_items = count($menu_items);
 
 <?php include '../includes/navbar.php'; ?>
 
-<!-- Floating Cart Button -->
 <?php
 $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'], 'quantity')) : 0;
 ?>
@@ -905,7 +953,6 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
 
     <?php else: ?>
 
-        <!-- STORE HEADER -->
         <section class="store-hero">
             <div class="hero-content">
                 <div class="hero-label">
@@ -937,7 +984,6 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
             </div>
         </section>
 
-        <!-- MENU STATS -->
         <div class="menu-stats">
             <div class="stat-card">
                 <i class="fa-solid fa-utensils"></i>
@@ -951,7 +997,6 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
             </div>
         </div>
 
-        <!-- MENU HEADING -->
         <section>
             <div class="menu-heading">
                 <div>
@@ -985,7 +1030,6 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
                     </p>
                 </div>
             <?php else: ?>
-                <!-- CATEGORY FILTERS -->
                 <div class="category-filters">
                     <button class="category-btn active" data-category="all">
                         All Items
@@ -1000,14 +1044,13 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
                     <?php endforeach; ?>
                 </div>
 
-                <!-- FOOD CARDS -->
                 <div class="menu-grid" id="menuGrid">
                     <?php foreach ($menu_items as $item): ?>
                         <?php
                             $category = $item['category_name'] ?: 'Other Items';
                             $image_name = basename($item['image'] ?? '');
-                            $image_path = __DIR__ . '/../uploads/menu/' . $image_name;
-                            $has_image = !empty($image_name) && is_file($image_path);
+                            $resolved_image = $find_image_path($image_name);
+                            $has_image = ($resolved_image !== null);
                         ?>
                         <article
                             class="menu-card"
@@ -1017,7 +1060,7 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
                             <div class="menu-image-wrapper">
                                 <?php if ($has_image): ?>
                                     <img
-                                        src="<?php echo $upload_url . rawurlencode($image_name); ?>"
+                                        src="<?php echo htmlspecialchars($get_image_url($image_name), ENT_QUOTES, 'UTF-8'); ?>"
                                         class="menu-image"
                                         alt="<?php echo htmlspecialchars($item['name']); ?>"
                                         loading="lazy"
@@ -1052,7 +1095,6 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
                                         </div>
                                     </div>
 
-                                    <!-- ✅ ADD TO CART FORM -->
                                     <form method="POST" action="add_to_cart.php" class="add-to-cart-form" data-item-name="<?php echo htmlspecialchars($item['name'], ENT_QUOTES, 'UTF-8'); ?>">
                                         <input type="hidden" name="item_id" value="<?= (int)$item['id'] ?>">
                                         <input type="hidden" name="price" value="<?= htmlspecialchars($item['price'], ENT_QUOTES, 'UTF-8') ?>">
@@ -1134,7 +1176,6 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
         });
     });
 
-    // ✅ QUICK ADD TO CART (STAY ON MENU PAGE)
     const cartButton = document.getElementById('cartButton');
     const cartCountEl = document.getElementById('cartCount');
     const cartToast = document.getElementById('cartToast');
@@ -1241,3 +1282,6 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
 
 </body>
 </html>
+<?php
+ob_end_flush();
+?>
