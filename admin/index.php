@@ -1,6 +1,8 @@
-
 <?php
-session_start();
+ob_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 
 require_once '../includes/helpers.php';
 require_once '../config/db_connect.php';
@@ -31,7 +33,6 @@ $total_revenue = (float)($pdo->query("
     WHERE status != 'cancelled'
 ")->fetchColumn() ?? 0);
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -49,7 +50,7 @@ $total_revenue = (float)($pdo->query("
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
 
     <style>
-        * {
+        *, *::before, *::after {
             box-sizing: border-box;
         }
 
