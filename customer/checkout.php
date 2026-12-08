@@ -18,6 +18,68 @@ require_once __DIR__ . '/../config/paymongo.php';
 require_login();
 require_role(['customer']);
 
+// Image directories (primary + Render /tmp fallback)
+$primary_upload_dir = __DIR__ . '/../uploads/menu/';
+$primary_upload_url = '../uploads/menu/';
+$tmp_upload_dir     = rtrim(sys_get_temp_dir(), '/\\') . '/habhab_uploads/menu/';
+
+$find_image_path = function (?string $filename) use ($primary_upload_dir, $tmp_upload_dir): ?string {
+    if (empty($filename)) {
+        return null;
+    }
+    $clean = basename($filename);
+    if ($clean === '' || $clean === '.' || $clean === '..') {
+        return null;
+    }
+    $p1 = $primary_upload_dir . $clean;
+    if (is_file($p1)) {
+        return $p1;
+    }
+    $p2 = $tmp_upload_dir . $clean;
+    if (is_file($p2)) {
+        return $p2;
+    }
+    return null;
+};
+
+$get_image_url = function (string $filename) use ($primary_upload_dir, $primary_upload_url): string {
+    $clean = basename($filename);
+    if (is_file($primary_upload_dir . $clean)) {
+        return $primary_upload_url . rawurlencode($clean);
+    }
+    $qs = $_GET;
+    $qs['serve_img'] = $clean;
+    return '?' . http_build_query($qs);
+};
+
+// Serve image if stored in fallback temp folder
+if (isset($_GET['serve_img']) && $_GET['serve_img'] !== '') {
+    $img_file = $find_image_path((string) $_GET['serve_img']);
+    if ($img_file && is_file($img_file)) {
+        $mime = 'image/jpeg';
+        if (function_exists('finfo_open')) {
+            $fi = finfo_open(FILEINFO_MIME_TYPE);
+            if ($fi) {
+                $detected = finfo_file($fi, $img_file);
+                if ($detected) {
+                    $mime = $detected;
+                }
+                finfo_close($fi);
+            }
+        }
+        while (ob_get_level()) {
+            ob_end_clean();
+        }
+        header('Content-Type: ' . $mime);
+        header('Content-Length: ' . filesize($img_file));
+        header('Cache-Control: public, max-age=3600');
+        readfile($img_file);
+        exit;
+    }
+    http_response_code(404);
+    exit;
+}
+
 // PAYMONGO-ONLY checkout
 $envSecretNow   = trim((string) (getenv('PAYMONGO_SECRET_KEY') ?: ($_ENV['PAYMONGO_SECRET_KEY'] ?? ($_SERVER['PAYMONGO_SECRET_KEY'] ?? ''))));
 $constSecretNow = defined('PAYMONGO_SECRET_KEY') ? trim((string) PAYMONGO_SECRET_KEY) : '';
@@ -72,6 +134,42 @@ if (empty($store_items)) {
     header("Location: cart.php");
     exit;
 }
+
+// Fill missing image filenames from menu table if not stored in session cart
+$itemIdsToLookup = [];
+foreach ($store_items as $it) {
+    $existingImg = (string) ($it['image'] ?? ($it['image_url'] ?? ''));
+    $iid = (int) ($it['item_id'] ?? ($it['menu_id'] ?? ($it['id'] ?? 0)));
+    if ($existingImg === '' && $iid > 0) {
+        $itemIdsToLookup[$iid] = $iid;
+    }
+}
+
+$dbImagesById = [];
+if (!empty($itemIdsToLookup)) {
+    $ids = array_values($itemIdsToLookup);
+    $placeholders = implode(',', array_fill(0, count($ids), '?'));
+    $stmt = $pdo->prepare("SELECT id, image FROM menu WHERE id IN ($placeholders)");
+    $stmt->execute($ids);
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        if (!empty($row['image'])) {
+            $dbImagesById[(int) $row['id']] = (string) $row['image'];
+        }
+    }
+}
+
+foreach ($store_items as &$it) {
+    $img = (string) ($it['image'] ?? ($it['image_url'] ?? ''));
+    if ($img === '') {
+        $iid = (int) ($it['item_id'] ?? ($it['menu_id'] ?? ($it['id'] ?? 0)));
+        if ($iid > 0 && isset($dbImagesById[$iid])) {
+            $img = $dbImagesById[$iid];
+        }
+    }
+    $resolvedPath = $find_image_path($img);
+    $it['_resolved_image_url'] = $resolvedPath ? $get_image_url($img) : null;
+}
+unset($it);
 
 $stmt = $pdo->prepare("SELECT * FROM franchises WHERE id = ? LIMIT 1");
 $stmt->execute([$franchise_id]);
@@ -357,16 +455,69 @@ h1 {
 .order-item {
     display: flex;
     justify-content: space-between;
-    gap: 10px;
+    align-items: center;
+    gap: 12px;
     padding: 8px 0;
     border-bottom: 1px solid var(--border-subtle);
 }
 
 .order-item:last-child { border-bottom: none; }
-.item-left { display: flex; flex-direction: column; min-width: 0; }
-.item-name { font-weight: 700; font-size: 0.85rem; color: var(--text-primary); }
-.item-qty { color: var(--text-secondary); font-size: 0.73rem; margin-top: 1px; }
-.item-right { font-weight: 700; font-size: 0.85rem; color: var(--text-primary); white-space: nowrap; }
+
+.item-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.item-thumb,
+.item-thumb-placeholder {
+    width: 46px;
+    height: 46px;
+    border-radius: 9px;
+    flex-shrink: 0;
+}
+
+.item-thumb {
+    object-fit: cover;
+    border: 1px solid var(--border-strong);
+    display: block;
+}
+
+.item-thumb-placeholder {
+    background: var(--accent-soft);
+    border: 1px solid var(--border-strong);
+    color: var(--accent);
+    display: grid;
+    place-items: center;
+    font-size: 0.95rem;
+}
+
+.item-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.item-name {
+    font-weight: 700;
+    font-size: 0.85rem;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.item-qty {
+    color: var(--text-secondary);
+    font-size: 0.73rem;
+    margin-top: 1px;
+}
+
+.item-right {
+    font-weight: 700;
+    font-size: 0.85rem;
+    color: var(--text-primary);
+    white-space: nowrap;
+}
 
 .total-row {
     display: flex;
@@ -563,11 +714,26 @@ h1 {
             $qty      = (int) ($item['quantity'] ?? 1);
             $price    = (float) ($item['price'] ?? 0);
             $subtotal = $price * $qty;
+            $imgSrc   = $item['_resolved_image_url'] ?? null;
             ?>
             <div class="order-item">
                 <div class="item-left">
-                    <span class="item-name"><?= htmlspecialchars((string) ($item['name'] ?? 'Item')) ?></span>
-                    <span class="item-qty">₱<?= number_format($price, 2) ?> × <?= $qty ?></span>
+                    <?php if ($imgSrc): ?>
+                        <img
+                            src="<?= htmlspecialchars($imgSrc, ENT_QUOTES, 'UTF-8') ?>"
+                            alt="<?= htmlspecialchars((string) ($item['name'] ?? 'Item'), ENT_QUOTES, 'UTF-8') ?>"
+                            class="item-thumb"
+                            loading="lazy"
+                        >
+                    <?php else: ?>
+                        <div class="item-thumb-placeholder">
+                            <i class="fa-solid fa-utensils"></i>
+                        </div>
+                    <?php endif; ?>
+                    <div class="item-meta">
+                        <span class="item-name"><?= htmlspecialchars((string) ($item['name'] ?? 'Item')) ?></span>
+                        <span class="item-qty">₱<?= number_format($price, 2) ?> × <?= $qty ?></span>
+                    </div>
                 </div>
                 <div class="item-right">₱<?= number_format($subtotal, 2) ?></div>
             </div>
