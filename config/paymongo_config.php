@@ -4,7 +4,7 @@ if (file_exists(__DIR__ . '/paymongo_config.php')) {
 }
 
 // Opsyonal: ilagay dito ang tunay na secret key kung wala sa Render Environment
-$fallbackSecretKey = 'sk_test_DAnY85PGi6mdKL4Z75WBFFhR';
+$fallbackSecretKey = 'sk_live_DAnY85PGi6mdKL4Z75WBFFhR';
 
 $envSecret = getenv('PAYMONGO_SECRET_KEY');
 if ($envSecret === false || $envSecret === '') {
