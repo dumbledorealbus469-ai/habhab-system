@@ -10,10 +10,22 @@ if (!defined('BASE_URL')) {
 }
 
 require_once __DIR__ . '/helpers.php';
-$baseUrlSafe = htmlspecialchars(BASE_URL, ENT_QUOTES, 'UTF-8');
+
+$baseUrlNormalized = rtrim((string) BASE_URL, '/') . '/';
+$baseUrlSafe = htmlspecialchars($baseUrlNormalized, ENT_QUOTES, 'UTF-8');
+
 $isLoggedIn = function_exists('is_logged_in') && is_logged_in();
 $role = $_SESSION['role'] ?? '';
 $userName = (string) ($_SESSION['name'] ?? 'User');
+
+$cartQtyTotal = 0;
+if ($role === 'customer' && isset($_SESSION['cart']) && is_array($_SESSION['cart'])) {
+    foreach ($_SESSION['cart'] as $cItem) {
+        if (is_array($cItem)) {
+            $cartQtyTotal += max(1, (int) ($cItem['quantity'] ?? 1));
+        }
+    }
+}
 ?>
 
 <style>
@@ -89,6 +101,9 @@ $userName = (string) ($_SESSION['name'] ?? 'User');
 }
 
 .hh-nav-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     background: transparent;
     border: none;
     color: #d4d4d8;
@@ -105,6 +120,16 @@ $userName = (string) ($_SESSION['name'] ?? 'User');
 .hh-nav-link:hover {
     background: rgba(255, 255, 255, 0.07);
     color: #d2ad7b;
+}
+
+.hh-cart-badge {
+    background: #d2ad7b;
+    color: #171511;
+    font-size: 0.7rem;
+    font-weight: 800;
+    padding: 1px 7px;
+    border-radius: 999px;
+    line-height: 1.3;
 }
 
 .hh-user-pill {
@@ -253,6 +278,16 @@ $userName = (string) ($_SESSION['name'] ?? 'User');
                         class="hh-nav-link"
                         onclick="window.location.href='<?= $baseUrlSafe ?>customer/my_orders.php';">
                         Aking Order
+                    </button>
+
+                    <button type="button"
+                        class="hh-nav-link"
+                        onclick="window.location.href='<?= $baseUrlSafe ?>customer/cart.php';">
+                        <i class="fa-solid fa-cart-shopping"></i>
+                        Cart
+                        <?php if ($cartQtyTotal > 0): ?>
+                            <span class="hh-cart-badge"><?= (int) $cartQtyTotal ?></span>
+                        <?php endif; ?>
                     </button>
                 <?php endif; ?>
 
