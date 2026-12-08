@@ -636,6 +636,7 @@ if ($pdo instanceof PDO) {
                 franchise_id INT NULL,
                 driver_id INT NULL,
                 rider_user_id INT NULL,
+                rider_name VARCHAR(150) NOT NULL DEFAULT '',
                 customer_name VARCHAR(150) NOT NULL DEFAULT '',
                 delivery_address VARCHAR(255) NOT NULL DEFAULT '',
                 total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
@@ -646,6 +647,12 @@ if ($pdo instanceof PDO) {
                 UNIQUE KEY uq_receipt_order (order_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         ");
+
+        $receiptColsStmt = $pdo->query("SHOW COLUMNS FROM delivery_receipt_reports");
+        $receiptCols = array_column($receiptColsStmt->fetchAll(PDO::FETCH_ASSOC), 'Field');
+        if (!in_array('rider_name', $receiptCols, true)) {
+            $pdo->exec("ALTER TABLE delivery_receipt_reports ADD COLUMN rider_name VARCHAR(150) NOT NULL DEFAULT ''");
+        }
 
         $notifCheck = $pdo->query("SHOW TABLES LIKE 'driver_notifications'");
         $hasNotifTable = $notifCheck && $notifCheck->fetch();
@@ -708,7 +715,7 @@ if ($pdo instanceof PDO) {
         }
         $ownerMatchSql = !empty($ownerConds) ? ('(' . implode(' OR ', $ownerConds) . ')') : '';
 
-        $saveFranchiseReceipt = static function (array $ordRow, string $note) use ($pdo, $driverRecordId, $userId, &$franchisesById): array {
+        $saveFranchiseReceipt = static function (array $ordRow, string $note) use ($pdo, $driverRecordId, $userId, $userName, &$franchisesById): array {
             $oid = (int) ($ordRow['id'] ?? 0);
             $fInfo = resolveFranchiseInfo($ordRow, $franchisesById);
             $fid = (int) $fInfo['id'];
@@ -719,13 +726,14 @@ if ($pdo instanceof PDO) {
 
             $insRep = $pdo->prepare("
                 INSERT INTO delivery_receipt_reports
-                    (order_id, franchise_id, driver_id, rider_user_id, customer_name, delivery_address, total_amount, receipt_note, sent_to_franchise, sent_at)
+                    (order_id, franchise_id, driver_id, rider_user_id, rider_name, customer_name, delivery_address, total_amount, receipt_note, sent_to_franchise, sent_at)
                 VALUES
-                    (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                 ON DUPLICATE KEY UPDATE
                     franchise_id = VALUES(franchise_id),
                     driver_id = VALUES(driver_id),
                     rider_user_id = VALUES(rider_user_id),
+                    rider_name = VALUES(rider_name),
                     customer_name = VALUES(customer_name),
                     delivery_address = VALUES(delivery_address),
                     total_amount = VALUES(total_amount),
@@ -738,6 +746,7 @@ if ($pdo instanceof PDO) {
                 $fid > 0 ? $fid : null,
                 $driverRecordId > 0 ? $driverRecordId : null,
                 $userId > 0 ? $userId : null,
+                $userName,
                 $custName,
                 $delivAddr,
                 $ordTotal,
