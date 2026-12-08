@@ -4,7 +4,9 @@ if (!headers_sent() && session_status() === PHP_SESSION_NONE) {
 }
 
 if (!defined('BASE_URL')) {
-    define('BASE_URL', '/habhab/');
+    $host = $_SERVER['HTTP_HOST'] ?? '';
+    $isLocal = stripos($host, 'localhost') !== false || stripos($host, '127.0.0.1') !== false;
+    define('BASE_URL', $isLocal ? '/habhab/' : '/');
 }
 
 require_once __DIR__ . '/helpers.php';
