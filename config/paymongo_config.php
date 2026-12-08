@@ -3,7 +3,7 @@ if (file_exists(__DIR__ . '/paymongo_config.php')) {
     require_once __DIR__ . '/paymongo_config.php';
 }
 
-// Ilagay dito ang tunay mong secret key kung walang PAYMONGO_SECRET_KEY sa Render Environment
+// Opsyonal: ilagay dito ang tunay na secret key kung wala sa Render Environment
 $fallbackSecretKey = 'sk_test_DAnY85PGi6mdKL4Z75WBFFhR';
 
 $envSecret = getenv('PAYMONGO_SECRET_KEY');
@@ -26,8 +26,9 @@ if (!defined('PAYMONGO_CONFIGURED')) {
     define('PAYMONGO_CONFIGURED', $finalSecret !== '');
 }
 
+// PayMongo-only checkout (walang hardcoded methods)
 if (!defined('PAYMONGO_PAYMENT_METHODS')) {
-    define('PAYMONGO_PAYMENT_METHODS', ['gcash', 'paymaya', 'qrph', 'card']);
+    define('PAYMONGO_PAYMENT_METHODS', []);
 }
 
 if (!class_exists('PayMongo')) {
@@ -42,10 +43,6 @@ if (!class_exists('PayMongo')) {
 
             if (!function_exists('curl_init')) {
                 throw new RuntimeException('PHP cURL extension is not enabled.');
-            }
-
-            if (empty($payload['payment_method_types']) && defined('PAYMONGO_PAYMENT_METHODS') && is_array(PAYMONGO_PAYMENT_METHODS) && !empty(PAYMONGO_PAYMENT_METHODS)) {
-                $payload['payment_method_types'] = PAYMONGO_PAYMENT_METHODS;
             }
 
             $ch = curl_init('https://api.paymongo.com/v1/checkout_sessions');
