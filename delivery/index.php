@@ -19,7 +19,7 @@ $MANUAL_DB = [
     'port' => '3306',
     'dbname' => 'brv30c09hin8c8ro83hp',
     'user' => 'ut16vf6j15l53hxx',
-    'pass' => '',
+    'pass' => 'xHs5c6HvOzu1dzYjGZjZ',
 ];
 
 $flashSuccess = '';
