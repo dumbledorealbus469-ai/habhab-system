@@ -1,38 +1,35 @@
 <?php
 /**
- * config/paymongo_config.php  —  SECRET FILE.
- * DITO lang ilalagay ang PayMongo secret key. HUWAG ilalagay sa HTML/JS,
- * huwag i-commit sa Git, at huwag buksan sa browser.
- *
- * KUHAIN ANG TEST KEY (walang totoong pera):
- *   1. https://dashboard.paymongo.com → siguraduhing Test Mode (toggle sa itaas)
- *   2. Settings → Developers → API Keys
- *   3. Kopyahin ang SECRET KEY — nagsisimula sa  sk_test_
- *      (HUWAG ang Publishable Key na nagsisimula sa pk_test_)
- *   4. Idikit sa PAYMONGO_SECRET_KEY sa ibaba, i-save ang file.
- *
- * HABANG WALANG LAMAN ANG KEY na ito:
- *   - Gumagana pa rin ang Cash on Delivery (COD).
- *   - Awtomatikong nakatago ang GCash / Maya / Card options sa checkout.
- *   - Hindi na magka-fatal error (puting screen) ang checkout page.
+ * config/paymongo_config.php
+ * Binabasa ang PAYMONGO_SECRET_KEY at APP_BASE_URL mula sa Environment Variables
+ * (o sa define() fallback kung naka-local).
  */
 
-// ====== 1) PAYMONGO SECRET KEY ======
-// I-dikit dito ang sk_test_... key. Iwanang BLANKO pa lang kung wala pa.
-define('PAYMONGO_SECRET_KEY', 'sk_test_DAnY85PGi6mdKL4Z75WBFFhR');
+$envSecret = getenv('sk_test_DAnY85PGi6mdKL4Z75WBFFhR') ?: ($_ENV['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? '');
+if (!defined('PAYMONGO_SECRET_KEY')) {
+    define('PAYMONGO_SECRET_KEY', is_string($envSecret) ? trim($envSecret) : '');
+}
 
-// ====== 2) WEBHOOK SIGNING SECRET (live/HTTPS server lang) ======
-// Kunin sa Dashboard → Settings → Webhooks → Signing Secret (whsec_...).
-// Iwanang BLANKO habang naka-localhost/XAMPP (walang public URL para sa webhook).
-define('PAYMONGO_WEBHOOK_SECRET', '');
+$envWebhook = getenv('PAYMONGO_WEBHOOK_SECRET') ?: ($_ENV['PAYMONGO_WEBHOOK_SECRET'] ?? '');
+if (!defined('PAYMONGO_WEBHOOK_SECRET')) {
+    define('PAYMONGO_WEBHOOK_SECRET', is_string($envWebhook) ? trim($envWebhook) : '');
+}
 
-// ====== 3) FALLBACK PAYMENT CHANNELS ======
-// Ginagamit kapag walang piniling channel ang dropdown.
-define('PAYMONGO_PAYMENT_METHODS', ['gcash', 'paymaya', 'card']);
+if (!defined('PAYMONGO_PAYMENT_METHODS')) {
+    define('PAYMONGO_PAYMENT_METHODS', ['qrph', 'gcash', 'paymaya', 'card']);
+}
 
-// ====== 4) APP BASE URL (OPSYONAL) ======
-// Awtomatikong nadedetect ang URL (hal. http://localhost/habhab) kaya HINDI
-// kailangang baguhin ito sa lokal. I-uncomment lang kapag:
-//   - nasa LIVE/HTTPS server ka, o
-//   // kakaibang port/folder ang setup mo at mali ang na-detect na URL.
-// define('APP_BASE_URL', 'http://localhost/habhab');
+if (!defined('APP_BASE_URL')) {
+    $envBaseUrl = getenv('APP_BASE_URL') ?: ($_ENV['APP_BASE_URL'] ?? '');
+    if (is_string($envBaseUrl) && trim($envBaseUrl) !== '') {
+        define('APP_BASE_URL', rtrim(trim($envBaseUrl), '/'));
+    } else {
+        $host = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+        $isLocal = stripos($host, 'localhost') !== false || stripos($host, '127.0.0.1') !== false;
+        $scheme = (
+            (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
+            (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string) $_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
+        ) ? 'https' : 'http';
+        define('APP_BASE_URL', $scheme . '://' . $host . ($isLocal ? '/habhab' : ''));
+    }
+}
