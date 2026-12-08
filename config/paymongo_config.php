@@ -1,24 +1,20 @@
 <?php
-if (file_exists(__DIR__ . '/paymongo_config.php')) {
-    require_once __DIR__ . '/paymongo_config.php';
-}
+// Ilagay sa pinakataas ng config/paymongo.php (bago ang line 72)
+$pmEnvKey = getenv('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')
+    ?: ($_ENV['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? ($_SERVER['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? ''));
 
-$rawKey = defined('sk_test_DAnY85PGi6mdKL4Z75WBFFhR') ? (string) PAYMONGO_SECRET_KEY : '';
-if ($rawKey === '') {
-    $rawKey = (string) (getenv('sk_test_DAnY85PGi6mdKL4Z75WBFFhR') ?: ($_ENV['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? ($_SERVER['sk_test_DAnY85PGi6mdKL4Z75WBFFhR'] ?? '')));
-}
-$secretKey = trim($rawKey);
+$pmKey = trim((string) (
+    (defined('sk_test_DAnY85PGi6mdKL4Z75WBFFhR') && trim((string) PAYMONGO_SECRET_KEY) !== '')
+        ? PAYMONGO_SECRET_KEY
+        : $pmEnvKey
+));
 
 if (!defined('sk_test_DAnY85PGi6mdKL4Z75WBFFhR')) {
-    define('sk_test_DAnY85PGi6mdKL4Z75WBFFhR', $secretKey);
+    define('sk_test_DAnY85PGi6mdKL4Z75WBFFhR', $pmKey);
 }
 
 if (!defined('PAYMONGO_CONFIGURED')) {
-    define('PAYMONGO_CONFIGURED', $secretKey !== '');
-}
-
-if (!defined('PAYMONGO_PAYMENT_METHODS')) {
-    define('PAYMONGO_PAYMENT_METHODS', []);
+    define('PAYMONGO_CONFIGURED', $pmKey !== '');
 }
 
 if (!class_exists('PayMongo')) {
