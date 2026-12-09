@@ -20,6 +20,9 @@ $find_image_path = function (?string $filename) use ($primary_upload_dir, $tmp_u
     if (empty($filename)) {
         return null;
     }
+    if (preg_match('#^data:image/(?:jpeg|png|gif|webp);base64,#i', $filename)) {
+        return $filename;
+    }
     $clean = basename($filename);
     if ($clean === '' || $clean === '.' || $clean === '..') {
         return null;
@@ -36,6 +39,9 @@ $find_image_path = function (?string $filename) use ($primary_upload_dir, $tmp_u
 };
 
 $get_image_url = function (string $filename) use ($primary_upload_dir, $primary_upload_url): string {
+    if (preg_match('#^data:image/(?:jpeg|png|gif|webp);base64,#i', $filename)) {
+        return $filename;
+    }
     $clean = basename($filename);
     if (is_file($primary_upload_dir . $clean)) {
         return $primary_upload_url . rawurlencode($clean);
@@ -1048,7 +1054,7 @@ $cart_count = isset($_SESSION['cart']) ? array_sum(array_column($_SESSION['cart'
                     <?php foreach ($menu_items as $item): ?>
                         <?php
                             $category = $item['category_name'] ?: 'Other Items';
-                            $image_name = basename($item['image'] ?? '');
+                            $image_name = (string)($item['image'] ?? '');
                             $resolved_image = $find_image_path($image_name);
                             $has_image = ($resolved_image !== null);
                         ?>

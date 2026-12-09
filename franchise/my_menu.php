@@ -60,6 +60,9 @@ $find_image_path = function (?string $filename) use ($primary_upload_dir, $tmp_b
     if (empty($filename)) {
         return null;
     }
+    if (preg_match('#^data:image/(?:jpeg|png|gif|webp);base64,#i', $filename)) {
+        return $filename;
+    }
     $clean = basename($filename);
     if ($clean === '') {
         return null;
@@ -77,6 +80,9 @@ $find_image_path = function (?string $filename) use ($primary_upload_dir, $tmp_b
 
 // Helper to build image src URL
 $get_image_url = function (string $filename) use ($primary_upload_dir, $primary_upload_url): string {
+    if (preg_match('#^data:image/(?:jpeg|png|gif|webp);base64,#i', $filename)) {
+        return $filename;
+    }
     $clean = basename($filename);
     if (is_file($primary_upload_dir . $clean)) {
         return $primary_upload_url . rawurlencode($clean);
@@ -170,8 +176,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $description = trim($_POST['description'] ?? '');
     $available = isset($_POST['available']) ? 1 : 0;
     $item_id = trim($_POST['item_id'] ?? '');
-    $keep_image = trim($_POST['keep_image'] ?? '');
-    $image_name = $keep_image !== '' ? basename($keep_image) : '';
+    $image_name = '';
+    $image_data_uri = '';
     $new_upload = false;
     $saved_path = '';
 
@@ -230,25 +236,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new Exception("JPG, PNG, GIF, at WebP images lamang.");
                 }
 
-                if (!is_dir($active_upload_dir) || !is_writable($active_upload_dir)) {
-                    throw new Exception("Walang writable upload folder sa server.");
+                $imageBytes = file_get_contents($_FILES['image']['tmp_name']);
+                if ($imageBytes === false || $imageBytes === '') {
+                    throw new Exception("Hindi mabasa ang uploaded image. Subukan ulit.");
                 }
 
-                $image_name = 'menu_' . (int)$franchise['id'] . '_' .
-                    bin2hex(random_bytes(8)) . '.' . $allowed[$mime];
-
-                $saved_path = $active_upload_dir . $image_name;
-
-                if (!move_uploaded_file($_FILES['image']['tmp_name'], $saved_path)) {
-                    throw new Exception("Hindi mai-save ang uploaded image sa server.");
+                $imageColumn = $pdo->query("SHOW COLUMNS FROM `menu` LIKE 'image'")->fetch(PDO::FETCH_ASSOC);
+                if (!$imageColumn) {
+                    throw new Exception("Walang image column sa menu table.");
                 }
+                if (strtolower((string)($imageColumn['Type'] ?? '')) !== 'longtext') {
+                    $pdo->exec("ALTER TABLE `menu` MODIFY COLUMN `image` LONGTEXT NULL");
+                }
+
+                $image_data_uri = 'data:' . $mime . ';base64,' . base64_encode($imageBytes);
+                $image_name = 'database-image';
 
                 $new_upload = true;
             }
 
             $cat_val = ($category_id !== '') ? (int)$category_id : null;
             $price_val = number_format((float)$price, 2, '.', '');
-            $img_val = ($image_name !== '') ? $image_name : null;
+            $img_val = $new_upload ? $image_data_uri : null;
 
             if ($item_id !== '') {
                 $item_id_int = (int)$item_id;
@@ -263,6 +272,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (!$oldItem) {
                     throw new Exception("Hindi makita ang pagkain na ie-edit.");
+                }
+
+                if (!$new_upload) {
+                    $img_val = $oldItem['image'] ?? null;
                 }
 
                 $stmt = $pdo->prepare("
@@ -287,8 +300,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $franchise['id'],
                 ]);
 
-                $old_img = !empty($oldItem['image']) ? basename($oldItem['image']) : '';
-                if ($new_upload && $old_img !== '' && $old_img !== $image_name) {
+                $old_img = !empty($oldItem['image']) && strpos((string)$oldItem['image'], 'data:image/') !== 0
+                    ? basename((string)$oldItem['image'])
+                    : '';
+                if ($new_upload && $old_img !== '') {
                     $old_file = $find_image_path($old_img);
                     if ($old_file && is_file($old_file)) {
                         @unlink($old_file);
@@ -321,16 +336,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             error_log("HABHAB my_menu PDO error: " . $e->getMessage());
             $error = "Database error: Hindi na-save ang pagkain.";
 
-            if ($new_upload && $saved_path !== '' && is_file($saved_path)) {
-                @unlink($saved_path);
-            }
         } catch (Throwable $e) {
             error_log("HABHAB my_menu error: " . $e->getMessage());
             $error = $e->getMessage();
 
-            if ($new_upload && $saved_path !== '' && is_file($saved_path)) {
-                @unlink($saved_path);
-            }
         }
     }
 }
@@ -1254,7 +1263,6 @@ tbody tr:hover {
 
             <?php if ($edit_item): ?>
                 <input type="hidden" name="item_id" value="<?= (int)$edit_item['id'] ?>">
-                <input type="hidden" name="keep_image" value="<?= htmlspecialchars($edit_item['image'] ?? '') ?>">
             <?php endif; ?>
 
             <div class="form-grid">
