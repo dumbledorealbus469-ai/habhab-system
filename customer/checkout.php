@@ -308,14 +308,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $pdo->commit();
 
-                foreach ($store_items as $item) {
-                    $cartKey = $item['_cart_key'] ?? null;
-                    if ($cartKey !== null && isset($_SESSION['cart'][$cartKey])) {
-                        unset($_SESSION['cart'][$cartKey]);
-                    } elseif (isset($item['id']) && isset($_SESSION['cart'][$item['id']])) {
-                        unset($_SESSION['cart'][$item['id']]);
-                    }
-                }
+                // Defer removing these cart rows until the payment success return.
+                // If payment is cancelled, the customer should keep the items.
+                $_SESSION['pending_order_cart_keys'] = $_SESSION['pending_order_cart_keys'] ?? [];
+                $_SESSION['pending_order_cart_keys'][$order_id] = array_values(array_map(
+                    static fn($item) => (string) ($item['_cart_key'] ?? $item['id'] ?? ''),
+                    $store_items
+                ));
                 unset($_SESSION['checkout_csrf']);
 
                 if (ob_get_level()) {

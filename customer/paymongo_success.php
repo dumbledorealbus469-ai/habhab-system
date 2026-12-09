@@ -77,8 +77,21 @@ if ($orderId > 0 && isset($pdo)) {
         $stmt->execute([$orderId]);
         $order = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if (isset($_SESSION['cart'])) {
-            unset($_SESSION['cart']);
+        // A customer may have items from multiple stores in the cart. Remove
+        // only the exact cart rows included in this paid order.
+        $paidOrderBelongsToUser = $order
+            && (int) ($order['user_id'] ?? 0) === (int) ($_SESSION['user_id'] ?? 0);
+        if ($paidOrderBelongsToUser && isset($_SESSION['cart'], $_SESSION['pending_order_cart_keys'][$orderId])) {
+            foreach ($_SESSION['pending_order_cart_keys'][$orderId] as $cartKey) {
+                if (array_key_exists($cartKey, $_SESSION['cart'])) {
+                    unset($_SESSION['cart'][$cartKey]);
+                } elseif (ctype_digit((string) $cartKey) && array_key_exists((int) $cartKey, $_SESSION['cart'])) {
+                    unset($_SESSION['cart'][(int) $cartKey]);
+                }
+            }
+        }
+        if ($paidOrderBelongsToUser && isset($_SESSION['pending_order_cart_keys'][$orderId])) {
+            unset($_SESSION['pending_order_cart_keys'][$orderId]);
         }
     } catch (PDOException $e) {
         error_log('HABHAB paymongo_success error: ' . $e->getMessage());
